@@ -11,7 +11,7 @@ signed gets past such a headunit.
 | 2021 Mercedes Sprinter | accepted |
 | Nissan Micra K14 | accepted |
 | Google DHU 2.0 | refused, after the handshake; Google's accepted |
-| Kia EV6 | refused, after the handshake |
+| Kia EV6 | refused, after the handshake; Google's accepted |
 
 ## the certificates on offer
 
@@ -59,8 +59,10 @@ replays that to read it. the certificate expires: the current one on
 
 ## on the RPi4
 
-the service offers the car every pair in `/etc/behead/certs`, in name order.
-`make image-rpi` fills it:
+the service offers the car every pair in `/var/lib/behead/certs` (uploaded via
+the web UI at `http://10.55.2.1/` over the Wi-Fi hotspot and persisted across
+reboots), followed by `/etc/behead/certs` in name order.
+`make image-rpi` fills `/etc/behead/certs`:
 
 - `50-NAME` for every pair in `~/.cache/behead/certs` (`CERT_CACHE=...` for
   another directory), such as `50-carservice`. a pair gone from the cache

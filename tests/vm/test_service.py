@@ -3,12 +3,14 @@ from rpi/overlay, a live encoder, and the handover of the usb controller
 with g_ether. the device tests then run against the service exactly as the
 laptop would run them against a pi."""
 
+import json
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "device"))
 import test_device
@@ -75,6 +77,13 @@ class ServiceTest(test_device.DeviceTest):
     def test_service_took_the_controller_from_usb_ethernet(self):
         self.assertEqual(systemctl("is-active", UNIT).strip(), "active")
         self.assertFalse(module_loaded(USB_ETHERNET))
+
+    def test_serves_web_ui_on_port_80(self):
+        with urllib.request.urlopen("http://127.0.0.1:80/api/status", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            status = json.loads(resp.read())
+        self.assertEqual(status["transport"], "usb")
+        self.assertEqual(status["writable_cert_dir"], "/var/lib/behead/certs")
 
     def test_headunit_input_becomes_kernel_devices(self):
         """desktop sessions take touch and buttons from the uinput devices"""

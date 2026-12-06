@@ -421,10 +421,16 @@ impl<T: Tls> Session<T> {
     fn reassemble(&mut self, frame: Frame) -> Result<Option<(u8, u8, Vec<u8>)>, Error> {
         let Frame { channel, flags, payload } = frame;
         let encrypted = flags & frame::FLAG_ENCRYPTED != 0;
-        if encrypted && !is_tls_record(&payload) {
+        // some headunits (Kia EV6) send an unencrypted 0x00ff (unexpected
+        // message) with FLAG_ENCRYPTED still set; handle it without feeding
+        // it to TLS or tearing down a live session
+        let plain_unexpected = encrypted
+            && flags & frame::FLAG_BULK == frame::FLAG_BULK
+            && payload == proto::UNEXPECTED_MESSAGE.to_be_bytes();
+        if encrypted && !plain_unexpected && !is_tls_record(&payload) {
             return Err(Error::NotEncrypted { channel, payload });
         }
-        let chunk = if encrypted { self.tls.decrypt(&payload)? } else { payload };
+        let chunk = if encrypted && !plain_unexpected { self.tls.decrypt(&payload)? } else { payload };
         if flags & frame::FLAG_FIRST != 0 {
             self.partial.insert(channel, chunk);
         } else {

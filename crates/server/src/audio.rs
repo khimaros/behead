@@ -1,7 +1,7 @@
 //! media audio from --audio-cmd to the headunit, and the headunit
 //! microphone to --mic-cmd
 
-use crate::{command, send_when_ready, Shared};
+use crate::{command, log, send_when_ready, Shared};
 use aap::{AudioFormat, Event};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -45,7 +45,7 @@ fn set_focus(shared: &Shared, epoch: u64, want: bool) -> bool {
         let _ = link.session.request_audio_focus();
     } else if let Ok(events) = link.session.release_audio_focus() {
         if events.contains(&Event::AudioStopped) {
-            eprintln!("audio stopped");
+            log::info("audio stopped");
         }
     }
     let ok = link.flush().is_ok();
@@ -99,7 +99,7 @@ fn read_packet(
 pub fn stream(shared: Shared, epoch: u64, command: String, format: AudioFormat, delay: Duration) {
     let mut child = match command::spawn(&command, Stdio::piped()) {
         Ok(child) => child,
-        Err(e) => return eprintln!("audio: cannot run {command}: {e}"),
+        Err(e) => return log::info(format!("audio: cannot run {command}: {e}")),
     };
     let mut stdout = child.stdout.take().unwrap();
     let frame_bytes = (format.bits as usize / 8 * format.channels as usize).max(1);
@@ -167,7 +167,7 @@ impl Microphone {
                 Some(Self { child, input })
             }
             Err(e) => {
-                eprintln!("microphone: cannot run {command}: {e}");
+                log::info(format!("microphone: cannot run {command}: {e}"));
                 None
             }
         }

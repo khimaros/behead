@@ -1,4 +1,4 @@
-# behead
+# <img src="docs/logo.svg" alt="behead" width="32" height="32" align="absmiddle"> behead
 
 an Android Auto server in Rust: the half of Android Auto that normally runs
 on a phone. it lets a Raspberry Pi, an ESP32-P4, a Linux phone, or a laptop
@@ -15,7 +15,7 @@ and protocol details.
 | 2021 Mercedes Sprinter | works |
 | Nissan Micra K14 | works |
 | Google DHU 2.0 | works with a Google-signed certificate; refuses self-signed after the handshake |
-| Kia EV6 | refuses self-signed after the handshake; Google-signed untried |
+| Kia EV6 | works with a Google-signed certificate (1920x720@60); refuses self-signed after the handshake |
 
 a headunit that refuses the self-signed certificate needs a Google-signed
 pair extracted from the Android Auto app: see
@@ -38,7 +38,8 @@ then choose a target:
 - **ESP32-P4**: `make build-esp32 flash-esp32` with Espressif's toolchain.
   see [ESP32-P4](#esp32-p4)
 - **Linux phone or desktop**: run `target/debug/behead` directly with
-  `--listen`, `--usb`, or `--functionfs`. see
+  `--listen`, `--usb`, or `--functionfs`, or build an arm64 Debian package
+  with `make deb-arm64` (`target/behead_<version>_arm64.deb`). see
   [running the server](#running-the-server)
 
 ## contents
@@ -307,8 +308,16 @@ required for USB cable mode):
   Android images in `~/.cache/behead/waydroid`, preinstalls F-Droid and
   OsmAnd~, and sets `psi=1` on the kernel command line. if the screen stays
   black, check `waydroid status` on the Pi.
-- **certificates**: `/etc/behead/certs` is tried in filename order: extracted
-  Google pairs (`50-*`) first, then the generated self-signed pair
+- **web UI**: on the RPi4, `behead.service` serves a built-in web interface on
+  port 80 (`http://10.55.2.1/` over the Wi-Fi hotspot, `http://10.55.1.1/`
+  over Ethernet, or `http://behead.local/`) for viewing live server/TLS logs
+  and uploading or deleting phone certificate/key pairs. uploaded keys are
+  stored under `/var/lib/behead/certs` (persisted across reboots) and tried
+  ahead of `/etc/behead/certs`. set `WEB=` in `/etc/behead/behead.env` to
+  disable it or change the bind address.
+- **certificates**: `/var/lib/behead/certs` (web-uploaded, persistent) and
+  `/etc/behead/certs` (image-baked) are tried in order: uploaded pairs first,
+  then extracted Google pairs (`50-*`), then the generated self-signed pair
   (`90-self-signed`). see
   [docs/certificates.md](docs/certificates.md#on-the-rpi4).
 - **power**: some car USB ports cannot supply a Pi 4 under load; power it
@@ -373,6 +382,11 @@ wiring, card format, and current limitations.
 
 - `--listen ADDR`: TCP address to accept a headunit on (unless `--usb` or
   `--functionfs` is given).
+- `--web ADDR`: serve the built-in web UI for live logs and phone certificate
+  management on `ADDR` (for example `0.0.0.0:8080`). when `--cert-dir` is
+  given, uploaded certificate/key pairs are written to the first `--cert-dir`
+  and reloaded immediately for the next headunit connection. an empty value
+  disables the web UI.
 - `--usb UDC`: create a Linux USB gadget on the named controller from
   `/sys/class/udc` (or `auto` for the first one). needs root. removes the
   gadget on `SIGINT`/`SIGTERM`; if killed uncleanly, run `behead teardown`.
@@ -400,6 +414,12 @@ wiring, card format, and current limitations.
   `escape`. set `BACK` in `/etc/behead/behead.env` on the RPi4.
 - `--nmea-socket PATH`: publish car GPS fixes as NMEA (`GPGGA` and `GPRMC`)
   on a Unix socket for location services such as `geoclue`.
+
+while an authenticated headunit session is active, `behead` holds a
+`systemd-logind` `sleep` block inhibitor (`systemd-inhibit --what=sleep
+--who=behead --mode=block`) so idle suspend does not interrupt a drive; it
+releases the lock on disconnect and fails softly where `systemd-inhibit` or
+`logind` is absent.
 
 ### input and sensor lines
 
@@ -452,6 +472,7 @@ sensor seen before startup):
     make vm && make test-vm        # USB gadget, RPi4 service, OpenAuto, and desktop tests in VM
     make test-dhu                  # Google's DHU over TCP (after `make dhu`)
     make test-device               # laptop as headunit against a cabled RPi4
+    make test-device DEVICE_TCP=192.168.1.50:5277  # tier 2 tests over TCP against a phone
     make test-device DEVICE=esp32  # laptop as headunit against a cabled ESP32-P4
 
 tests run headless by default. pass `HEADED=1` to watch live in a browser

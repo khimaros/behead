@@ -109,7 +109,7 @@ class LauncherCase(tcp.ServerTest):
         return launcher, f"cat {pipe}"
 
     def setUp(self):
-        pipe = self.dir / "audio.pipe"
+        pipe = self.dir / f"{self._testMethodName}.pipe"
         pipe.unlink(missing_ok=True)
         video, audio = self.commands(pipe)
         self.start_server(video, options=["--audio-cmd", audio])

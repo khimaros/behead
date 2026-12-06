@@ -10,6 +10,8 @@ RPI_BIN_DIR := target/$(RPI_TARGET)/release
 RPI_SERVICE := behead
 RPI_BINS := behead behead-demo behead-launcher
 RPI_BIN := $(RPI_BIN_DIR)/behead
+DEB_VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml)
+DEB_ARM64 := target/behead_$(DEB_VERSION)_arm64.deb
 RPI_DIR := rpi
 RPI_CERTS := $(RPI_DIR)/overlay/etc/behead/certs
 RPI_CERT_DAYS := 3650
@@ -132,7 +134,7 @@ CLEAN_DATA := $(RPI_FLATPAK) $(RPI_MAPS) $(RPI_COMAPS) $(RPI_WAYDROID) $(RPI_CAC
 # images on the pi and on boards, and a car that accepted one is shown another after a rebuild. nor rpi/images/*.img.gz,
 # which are flashable
 
-.PHONY: build build-rpi build-esp32 test test-e2e test-e2e-rpi vm test-vm demo-vm dhu test-dhu demo-dhu certs-rpi sessions-rpi image-rpi \
+.PHONY: build build-rpi deb-arm64 build-esp32 test test-e2e test-e2e-rpi vm test-vm demo-vm dhu test-dhu demo-dhu certs-rpi sessions-rpi image-rpi \
 	flash-rpi release-rpi ota-rpi deploy-rpi certs-esp32 flash-esp32 monitor-esp32 test-device headunit precommit \
 	clean clean-build clean-intermediates clean-deps clean-data
 
@@ -173,6 +175,11 @@ build-rpi:
 	rustup target add $(RPI_TARGET)
 	CC_aarch64_unknown_linux_musl=clang CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 		cargo build --release --target $(RPI_TARGET) $(RPI_BINS:%=-p %)
+
+# rootless deterministic arm64 debian package with the static musl binaries,
+# session scripts, and default systemd/functionfs helpers
+deb-arm64: build-rpi
+	tools/build-deb.sh --bin-dir $(RPI_BIN_DIR) --out $(DEB_ARM64) --version $(DEB_VERSION) --arch arm64
 
 test:
 	cargo test
@@ -339,22 +346,25 @@ deploy-rpi: build-rpi
 	ssh root@$(RPI_ADDRESS) 'systemctl stop $(RPI_SERVICE) && cd /tmp && install -m 755 $(RPI_BINS) /usr/local/bin/ \
 		&& systemctl start $(RPI_SERVICE) && systemctl is-active $(RPI_SERVICE)'
 
-# laptop as headunit, against the DEVICE connected by usb cable. SOAK is
-# seconds for the esp32's music to play on, to show a stall that takes
-# minutes to come: without it that test is left out
+# laptop as headunit, against the DEVICE connected by usb cable or over TCP
+# (DEVICE_TCP=host:port). SOAK is seconds for the esp32's music to play on,
+# to show a stall that takes minutes to come: without it that test is left out
 SOAK ?=
+DEVICE_TCP ?=
 test-device:
 	$(check_device)
 	$(if $(HEADED),$(call open_when_up,$(LOCAL_VIEWER),xdg-open $(LOCAL_VIEWER)))
-	cd $(DEVICE_TEST_DIR) && BEHEAD_HEADED=$(HEADED) BEHEAD_SOAK=$(SOAK) uv run --no-project --with $(PYUSB) python -m unittest -v \
+	cd $(DEVICE_TEST_DIR) && BEHEAD_HEADED=$(HEADED) BEHEAD_SOAK=$(SOAK) BEHEAD_DEVICE_TCP=$(DEVICE_TCP) \
+		$(if $(DEVICE_TCP),python3,uv run --no-project --with $(PYUSB) python) -m unittest -v \
 		$(or $(TESTS),$(DEVICE_TESTS))
 
-# the browser as the headunit of whatever device is on the cable: its video
-# on a page, the mouse on the picture as a finger. ctrl-c stops it
+# the browser as the headunit of whatever device is on the cable (or DEVICE_TCP=host:port):
+# its video on a page, the mouse on the picture as a finger. ctrl-c stops it
 headunit: HEADED = 1
 headunit:
 	$(call open_when_up,$(LOCAL_VIEWER),xdg-open $(LOCAL_VIEWER))
-	cd $(DEVICE_TEST_DIR) && uv run --no-project --with $(PYUSB) python headunit.py
+	cd $(DEVICE_TEST_DIR) && BEHEAD_DEVICE_TCP=$(DEVICE_TCP) \
+		$(if $(DEVICE_TCP),python3,uv run --no-project --with $(PYUSB) python) headunit.py
 
 precommit:
 	cargo fmt --check

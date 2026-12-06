@@ -4,10 +4,13 @@
 mod audio;
 mod command;
 mod gadget;
+mod inhibit;
+mod log;
 mod nmea;
 mod tls;
 mod uinput;
 mod video;
+mod web;
 mod x509;
 
 use aap::{sensors, text, Event, Options, Session, VideoMode};
@@ -19,11 +22,12 @@ use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const USAGE: &str =
     "usage: behead (--cert FILE --key FILE | --cert-dir DIR)... --video-cmd CMD [--audio-cmd CMD] [--mic-cmd CMD]
-              [--audio-delay MS] [--usb UDC] [--functionfs DIR] [--listen ADDR] [--uinput] [--knob KEYS]
+              [--audio-delay MS] [--usb UDC] [--functionfs DIR] [--listen ADDR] [--web ADDR] [--uinput] [--knob KEYS]
               [--back KEY] [--nmea-socket PATH] [--max-height LINES]
        behead teardown
 
@@ -31,7 +35,8 @@ const USAGE: &str =
   --key FILE       phone private key, pem, for the --cert before it
   --cert-dir DIR   every NAME.crt in DIR with its NAME.key, in name order.
                    when the headunit refuses a certificate, its next
-                   connection gets the next one given
+                   connection gets the next one given. with --web, the first
+                   --cert-dir is where uploaded keys are stored
   --video-cmd CMD  shell command writing annex-b h.264 to stdout.
                    {width}, {height} and {fps} are replaced with the negotiated mode
   --audio-cmd CMD  shell command writing signed little endian pcm to stdout, in real
@@ -49,6 +54,7 @@ const USAGE: &str =
                    the server is ready. implies --usb auto
   --listen ADDR    tcp address to accept the headunit on (default 127.0.0.1:5277),
                    unless --usb or --functionfs is given
+  --web ADDR       serve the web ui (live logs and certificate management) on ADDR
   --uinput         also deliver touch and buttons as kernel input devices,
                    'behead touchscreen' and 'behead keys'. needs /dev/uinput
   --knob KEYS      what a turn of the car's rotary knob is with --uinput:
@@ -69,8 +75,6 @@ const USAGE: &str =
 const DEFAULT_LISTEN: &str = "127.0.0.1:5277";
 const TEARDOWN_COMMAND: &str = "teardown";
 const AUTO_UDC: &str = "auto";
-const CERT_EXTENSION: &str = "crt";
-const KEY_EXTENSION: &str = "key";
 const UNPAIRED_CERT: &str = "--cert needs a --key right after it";
 const READ_BUFFER: usize = 64 * 1024;
 /// pause between usb sessions, so a dying link is not retried in a tight loop
@@ -79,25 +83,21 @@ const RETRY_DELAY: Duration = Duration::from_millis(100);
 /// packet it missed, which would otherwise flood the log
 const UNDERFLOW_LOG_INTERVAL: Duration = Duration::from_secs(10);
 const UNDERFLOW: &str = "audio: the headunit ran out of media audio";
+
 enum Transport {
     Tcp(String),
     /// the controller, and the functionfs of a gadget another daemon owns
     Usb(String, Option<PathBuf>),
 }
 
-/// where one or more phone certificates come from, in order of preference
-enum Credential {
-    Pair(PathBuf, PathBuf),
-    Dir(PathBuf),
-}
-
 struct Config {
     transport: Transport,
-    credentials: Vec<Credential>,
+    credentials: Vec<tls::Source>,
     video_cmd: String,
     audio_cmd: Option<String>,
     audio_delay: Duration,
     mic_cmd: Option<String>,
+    web: Option<String>,
     uinput: bool,
     knob: Vec<uinput::Knob>,
     back: uinput::Back,
@@ -118,6 +118,8 @@ struct Host {
     input_devices: Option<uinput::Devices>,
     /// the --mic-cmd process, while the headunit microphone is open
     microphone: Option<audio::Microphone>,
+    /// systemd-logind sleep block inhibitor held for an authenticated session
+    sleep_inhibitor: Option<inhibit::Hold>,
     /// the latest sensor line of each kind, by its first word
     readings: BTreeMap<String, String>,
     underflows: Underflows,
@@ -152,7 +154,8 @@ type Shared = behead_link::Shared<tls::RustlsTls, Host>;
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, String> {
     let (mut listen, mut usb, mut functionfs) = (DEFAULT_LISTEN.to_string(), None, None);
     let (mut credentials, mut cert, mut video_cmd, mut uinput) = (Vec::new(), None, None, false);
-    let (mut audio_cmd, mut mic_cmd, mut nmea_socket, mut audio_delay) = (None, None, None, Duration::ZERO);
+    let (mut audio_cmd, mut mic_cmd, mut web, mut nmea_socket, mut audio_delay) =
+        (None, None, None, None, Duration::ZERO);
     let (mut knob, mut back, mut max_height) = (vec![uinput::Knob::default()], uinput::Back::default(), None);
     while let Some(flag) = args.next() {
         if cert.is_some() && flag != "--key" {
@@ -170,14 +173,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, String> 
             "--cert" => cert = Some(PathBuf::from(value)),
             "--key" => {
                 let cert = cert.take().ok_or("--key needs a --cert before it")?;
-                credentials.push(Credential::Pair(cert, value.into()))
+                credentials.push(tls::Source::Pair(cert, value.into()))
             }
-            "--cert-dir" => credentials.push(Credential::Dir(value.into())),
+            "--cert-dir" => credentials.push(tls::Source::Dir(value.into())),
             "--video-cmd" => video_cmd = Some(value),
             // a service unit passes these from its environment, where one
             // left unset comes out empty
             "--audio-cmd" => audio_cmd = Some(value).filter(|command| !command.is_empty()),
             "--mic-cmd" => mic_cmd = Some(value).filter(|command| !command.is_empty()),
+            "--web" => web = Some(value).filter(|address| !address.is_empty()),
             "--audio-delay" if value.is_empty() => {}
             "--audio-delay" => {
                 let ms = value.parse().map_err(|_| format!("--audio-delay takes milliseconds, not {value}"))?;
@@ -213,41 +217,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Config, String> 
         audio_cmd,
         audio_delay,
         mic_cmd,
+        web,
         uinput,
         knob,
         back,
         nmea_socket,
         max_height,
     })
-}
-
-/// every certificate file in a directory with its key, in name order
-fn dir_credentials(dir: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("reading {}: {e}", dir.display()))?;
-    let mut certs: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().is_some_and(|extension| extension == CERT_EXTENSION))
-        .collect();
-    certs.sort();
-    certs
-        .into_iter()
-        .map(|cert| match cert.with_extension(KEY_EXTENSION) {
-            key if key.is_file() => Ok((cert, key)),
-            _ => Err(format!("no key for {}", cert.display())),
-        })
-        .collect()
-}
-
-/// the certificate and key files named on the command line, in order
-fn credential_files(credentials: &[Credential]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    let mut pairs = Vec::new();
-    for credential in credentials {
-        match credential {
-            Credential::Pair(cert, key) => pairs.push((cert.clone(), key.clone())),
-            Credential::Dir(dir) => pairs.extend(dir_credentials(dir)?),
-        }
-    }
-    Ok(pairs)
 }
 
 /// kernel input devices matching the headunit's input services: the keys of
@@ -260,14 +236,14 @@ fn create_input_devices(info: &aap::proto::ServiceDiscoveryResponse, dial: uinpu
         touch_screen_config: inputs.iter().find_map(|input| input.touch_screen_config.clone()),
         touch_pad_config: None,
     };
-    (!inputs.is_empty()).then(|| uinput::Devices::create(&merged, dial).inspect_err(|e| eprintln!("{e}")).ok())?
+    (!inputs.is_empty()).then(|| uinput::Devices::create(&merged, dial).inspect_err(|e| log::info(e)).ok())?
 }
 
 /// print input to stdout, inject it with --uinput, and hand it to the video command
 fn deliver_input(host: &mut Host, event: &aap::proto::InputEvent) {
     let knob = match host.input_devices.as_mut().map(|devices| devices.deliver(event)) {
         Some(Err(e)) => {
-            eprintln!("{e}");
+            log::info(e);
             None
         }
         Some(Ok(line)) => line,
@@ -290,6 +266,7 @@ fn write_to_video(host: &mut Host, line: &str) {
 fn deliver_lines(host: &mut Host, lines: Vec<String>) {
     for line in lines {
         println!("{line}");
+        log::event(&line);
         write_to_video(host, &line);
     }
 }
@@ -313,7 +290,7 @@ fn start_video(shared: &Shared, host: &mut Host, config: &Config, video: &mut Op
         let command = command::fill(&config.video_cmd, &values);
         // the old command stops before the new one starts
         *video = None;
-        *video = video::Source::start(&command, mode).inspect_err(|e| eprintln!("{e}")).ok();
+        *video = video::Source::start(&command, mode).inspect_err(|e| log::info(e)).ok();
     }
     host.video_input = video.as_ref().and_then(|source| source.attach(shared.clone(), host.video_epoch));
     for line in host.readings.clone().into_values() {
@@ -322,24 +299,38 @@ fn start_video(shared: &Shared, host: &mut Host, config: &Config, video: &mut Op
 }
 
 /// act on session events. returns false when the headunit asked to shut down.
-fn handle(shared: &Shared, host: &mut Host, config: &Config, video: &mut Option<video::Source>, event: Event) -> bool {
+fn handle(
+    shared: &Shared,
+    host: &mut Host,
+    config: &Config,
+    video: &mut Option<video::Source>,
+    status: &web::SharedStatus,
+    event: Event,
+) -> bool {
     match event {
-        Event::Authenticated => eprintln!("headunit authenticated"),
+        Event::Authenticated => {
+            log::info("headunit authenticated");
+            status.lock().unwrap().authenticated = true;
+            host.sleep_inhibitor = inhibit::Hold::acquire();
+        }
         Event::Discovered(info) => {
-            eprintln!("headunit offers {} channels", info.channels.len());
-            text::describe_inputs(&info).iter().for_each(|line| eprintln!("{line}"));
+            log::info(format!("headunit offers {} channels", info.channels.len()));
+            text::describe_inputs(&info).into_iter().for_each(log::info);
             if config.uinput {
                 let dial = uinput::Dial::new(config.knob.clone(), config.back);
                 host.input_devices = create_input_devices(&info, dial);
             }
         }
         Event::VideoStarted(mode) => {
-            eprintln!("video started {}x{}@{}", mode.width, mode.height, mode.fps);
+            let label = format!("{}x{}@{}", mode.width, mode.height, mode.fps);
+            log::info(format!("video started {label}"));
+            status.lock().unwrap().video_mode = Some(label);
             start_video(shared, host, config, video, mode);
         }
         Event::VideoStopped => {
             host.video_epoch += 1;
             host.video_input = None;
+            status.lock().unwrap().video_mode = None;
             video.iter().for_each(video::Source::detach);
         }
         Event::AudioReady(format) => {
@@ -350,16 +341,16 @@ fn handle(shared: &Shared, host: &mut Host, config: &Config, video: &mut Option<
             std::thread::spawn(move || audio::stream(shared, epoch, command, format, delay));
         }
         Event::AudioStarted(format) => {
-            eprintln!("audio started {}hz {} bit {} channels", format.rate, format.bits, format.channels);
+            log::info(format!("audio started {}hz {} bit {} channels", format.rate, format.bits, format.channels));
         }
-        Event::AudioStopped => eprintln!("audio stopped"),
+        Event::AudioStopped => log::info("audio stopped"),
         Event::MicrophoneOpened(format) => {
-            eprintln!("microphone open {}hz {} bit {} channels", format.rate, format.bits, format.channels);
+            log::info(format!("microphone open {}hz {} bit {} channels", format.rate, format.bits, format.channels));
             let command = command::fill(config.mic_cmd.as_deref().unwrap_or_default(), &audio::values(format));
             host.microphone = audio::Microphone::start(&command);
         }
         Event::MicrophoneClosed => {
-            eprintln!("microphone closed");
+            log::info("microphone closed");
             host.microphone = None;
         }
         Event::Microphone(pcm) => {
@@ -367,9 +358,9 @@ fn handle(shared: &Shared, host: &mut Host, config: &Config, video: &mut Option<
                 microphone.write(&pcm);
             }
         }
-        Event::AudioUnderflow => host.underflows.count(Instant::now()).iter().for_each(|line| eprintln!("{line}")),
+        Event::AudioUnderflow => host.underflows.count(Instant::now()).into_iter().for_each(log::info),
         Event::Unexpected { channel } => {
-            eprintln!("the headunit did not expect what the phone last sent on channel {channel}")
+            log::info(format!("the headunit did not expect what the phone last sent on channel {channel}"))
         }
         Event::Input(input) => deliver_input(host, &input),
         Event::Sensors(readings) => {
@@ -377,11 +368,11 @@ fn handle(shared: &Shared, host: &mut Host, config: &Config, video: &mut Option<
             deliver_readings(host, sensors::lines(&readings));
         }
         Event::Unhandled { channel, id, body } => {
-            eprintln!("unhandled message {id:#06x} on channel {channel}");
+            log::info(format!("unhandled message {id:#06x} on channel {channel}"));
             deliver_lines(host, vec![text::unknown_message(channel, id, &body)]);
         }
         Event::UnknownField { channel, kind, field, value } => {
-            eprintln!("unknown field {field} in a {kind} event on channel {channel}");
+            log::info(format!("unknown field {field} in a {kind} event on channel {channel}"));
             deliver_lines(host, vec![text::unknown_field(kind, channel, field, &value)]);
         }
         Event::Shutdown => return false,
@@ -396,23 +387,31 @@ fn serve(
     reader: impl Read,
     writer: impl Write + Send + 'static,
     config: &Config,
-    credentials: &mut tls::Credentials,
+    credentials: &web::SharedCredentials,
+    status: &web::SharedStatus,
     video: &mut Option<video::Source>,
 ) -> Result<(), String> {
+    {
+        let mut s = status.lock().unwrap();
+        s.connected = true;
+        s.authenticated = false;
+        s.video_mode = None;
+    }
     let options = Options {
         media_audio: config.audio_cmd.is_some(),
         microphone: config.mic_cmd.is_some(),
         max_video_height: config.max_height,
     };
-    let session = Session::new(credentials.endpoint()?, options);
+    let endpoint = credentials.lock().unwrap().endpoint()?;
+    let session = Session::new(endpoint, options);
     let shared: Shared = behead_link::open(session, writer, Host::default());
     let result = behead_link::serve(&shared, reader, |link, event| {
-        let running = handle(&shared, &mut link.host, config, video, event);
+        let running = handle(&shared, &mut link.host, config, video, status, event);
         // a microphone command that exits has heard enough: the voice session ends
         if link.host.microphone.as_mut().is_some_and(audio::Microphone::ended) {
             let events = link.session.close_microphone().unwrap_or_default();
             for event in events {
-                handle(&shared, &mut link.host, config, video, event);
+                handle(&shared, &mut link.host, config, video, status, event);
             }
         }
         running
@@ -422,23 +421,35 @@ fn serve(
     // microphone command go now
     link.host.input_devices = None;
     link.host.microphone = None;
+    link.host.sleep_inhibitor = None;
     video.iter().for_each(video::Source::detach);
     if link.session.tls().refused() || link.session.rejected() {
-        credentials.advance();
+        credentials.lock().unwrap().advance();
+    }
+    {
+        let mut s = status.lock().unwrap();
+        s.connected = false;
+        s.authenticated = false;
+        s.video_mode = None;
     }
     result
 }
 
 fn report(result: Result<(), String>) {
     match result {
-        Ok(()) => eprintln!("headunit disconnected"),
-        Err(e) => eprintln!("session ended: {e}"),
+        Ok(()) => log::info("headunit disconnected"),
+        Err(e) => log::info(format!("session ended: {e}")),
     }
 }
 
-fn run_tcp(address: &str, config: &Config, mut credentials: tls::Credentials) -> Result<(), String> {
+fn run_tcp(
+    address: &str,
+    config: &Config,
+    credentials: web::SharedCredentials,
+    status: web::SharedStatus,
+) -> Result<(), String> {
     let listener = TcpListener::bind(address).map_err(|e| format!("listen {address}: {e}"))?;
-    eprintln!("listening on {}", listener.local_addr().map_err(|e| e.to_string())?);
+    log::info(format!("listening on {}", listener.local_addr().map_err(|e| e.to_string())?));
     let mut video = None;
     for stream in listener.incoming() {
         let stream = stream.map_err(|e| format!("accept: {e}"))?;
@@ -446,8 +457,8 @@ fn run_tcp(address: &str, config: &Config, mut credentials: tls::Credentials) ->
         // should not wait for nagle's algorithm
         stream.set_nodelay(true).map_err(|e| format!("nodelay: {e}"))?;
         let writer = stream.try_clone().map_err(|e| format!("clone: {e}"))?;
-        eprintln!("headunit connected");
-        report(serve(stream, writer, config, &mut credentials, &mut video));
+        log::info("headunit connected");
+        report(serve(stream, writer, config, &credentials, &status, &mut video));
     }
     Ok(())
 }
@@ -484,20 +495,20 @@ fn run_usb(
     udc: &str,
     functionfs: Option<&Path>,
     config: &Config,
-    mut credentials: tls::Credentials,
+    credentials: web::SharedCredentials,
+    status: web::SharedStatus,
 ) -> Result<(), String> {
-    end_on_signal(functionfs.is_none());
     let udc = Some(udc).filter(|&name| name != AUTO_UDC);
     let gadget = match functionfs {
         Some(mount) => gadget::Gadget::attach(mount, udc)?,
         None => gadget::Gadget::create(udc)?,
     };
-    eprintln!("usb gadget ready");
+    log::info("usb gadget ready");
     let mut video = None;
     loop {
         let (reader, writer) = gadget.accept()?;
-        eprintln!("headunit connected");
-        report(serve(reader, writer, config, &mut credentials, &mut video));
+        log::info("headunit connected");
+        report(serve(reader, writer, config, &credentials, &status, &mut video));
         std::thread::sleep(RETRY_DELAY);
     }
 }
@@ -507,11 +518,23 @@ fn run() -> Result<(), String> {
         return gadget::teardown();
     }
     let config = parse_args(std::env::args().skip(1)).map_err(|e| format!("{e}\n{USAGE}"))?;
-    let credentials = tls::Credentials::load(&credential_files(&config.credentials)?)?;
+    // block signals before any background thread (web, nmea, gadget) starts
+    if let Transport::Usb(_, functionfs) = &config.transport {
+        end_on_signal(functionfs.is_none());
+    }
+    let credentials = Arc::new(Mutex::new(tls::Credentials::open(config.credentials.clone())?));
+    let transport_name = match &config.transport {
+        Transport::Tcp(_) => "tcp",
+        Transport::Usb(_, _) => "usb",
+    };
+    let status = Arc::new(Mutex::new(web::Status { transport: transport_name, ..Default::default() }));
+    if let Some(address) = config.web.as_deref() {
+        web::listen(address, credentials.clone(), status.clone())?;
+    }
     config.nmea_socket.as_deref().map_or(Ok(()), nmea::listen)?;
     match &config.transport {
-        Transport::Tcp(address) => run_tcp(address, &config, credentials),
-        Transport::Usb(udc, functionfs) => run_usb(udc, functionfs.as_deref(), &config, credentials),
+        Transport::Tcp(address) => run_tcp(address, &config, credentials, status),
+        Transport::Usb(udc, functionfs) => run_usb(udc, functionfs.as_deref(), &config, credentials, status),
     }
 }
 

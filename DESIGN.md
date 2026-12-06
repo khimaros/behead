@@ -31,7 +31,12 @@ wait for room in the headunit's ack window. the host passes in the stream,
 the tls endpoint and a handler for session events.
 
 `crates/server` is the linux binary, `behead`. it owns the transport, the
-rustls endpoint, the encoder child process, and input delivery.
+rustls endpoint, the encoder child process, input delivery, the built-in web
+interface (`web.rs`, `web.html`, `log.rs`), and a systemd-logind sleep block
+inhibitor (`inhibit.rs`) held for the duration of each authenticated session
+via `systemd-inhibit --what=sleep --mode=block cat` (releasing on stdin close
+or process death, and failing softly where logind or `systemd-inhibit` is
+absent).
 
 `esp32` is the firmware for the esp32-p4, outside the workspace because it
 has a target and a toolchain of its own. it is the same three layers on
@@ -67,9 +72,11 @@ and music are free to run on either core.
    negative status in it is the headunit refusing the phone certificate
    after a finished handshake, as the Kia EV6 and the DHU do: the session
    ends there and the next connection gets the next certificate, as in step
-   2. the EV6 follows the refusal with a frame marked encrypted that is no
-   TLS record; such a frame ends a session with its bytes logged, before it
-   reaches rustls
+   2. a plaintext `0x00ff` (`UNEXPECTED_MESSAGE`) that a headunit marks
+   encrypted (as the Kia EV6 does on error replies) bypasses TLS and logs as
+   an unexpected message without ending a live session; any other frame
+   marked encrypted that is no TLS record ends the session with its bytes
+   logged before reaching rustls
 4. from the service discovery response we open the video and input channels,
    and the media audio and microphone channels when there is a command for
    them. a video channel is one with that stream type, or with none and video
@@ -756,6 +763,51 @@ ends the server cleanly, so the unit does not restart it and its
 sends the request, `make release-rpi` runs it, and `make ota-rpi` runs it
 before `raspi-provision ota`, which waits for the pi to answer ssh. the
 firmware on the esp32 refuses the request: its port has no other use.
+
+## web interface
+
+`--web ADDR` starts a built-in HTTP/1.1 server (`web.rs`, zero extra crate
+dependencies) serving a single-page UI (`web.html`) styled to match
+`behead-launcher`. it exposes live logs and phone certificate management
+without requiring SSH or `journalctl`:
+
+- **live logs (`log.rs`)**: operational logs go to stderr and to an in-memory
+  ring buffer (1000 server entries), while input and sensor lines go to a
+  separate ring buffer (1000 entries) so high-rate touch traffic never evicts
+  TLS handshake or error lines. `GET /api/logs` returns the snapshot,
+  `GET /api/logs/stream` pushes live entries over Server-Sent Events (SSE)
+  with `?events=1` to include input/sensor lines, and `POST /api/logs/clear`
+  empties the buffers.
+- **certificate management (`tls.rs`)**: `Credentials` is shared behind a
+  mutex and keeps its ordered list of CLI sources. the first `--cert-dir` is
+  the writable directory for uploaded pairs (`POST /api/keys`), while later
+  directories and `--cert`/`--key` pairs are shown read-only. uploads validate
+  the filename, PEM parsing, and public/private key consistency via `rustls`
+  in memory before writing `NAME.key` (`0600`) and `NAME.crt` (`0644`)
+  atomically, reloading credentials, and selecting the new pair for the next
+  headunit connection. `POST /api/keys/<index>/select` switches the active
+  certificate immediately, and `DELETE /api/keys/<name>` removes a custom pair
+  (refusing to delete the last remaining certificate).
+- **RPi4 integration**: `behead.service` sets `Environment=WEB=0.0.0.0:80`
+  (overridable via `WEB=` in `/etc/behead/behead.env`) and passes
+  `--cert-dir /var/lib/behead/certs --cert-dir /etc/behead/certs`. because
+  `/var/lib/behead` is persisted by `/etc/persist.d/behead`, keys installed
+  over the Wi-Fi hotspot (`http://10.55.2.1/`) or Ethernet (`http://10.55.1.1/`)
+  survive reboots and take priority over the image's baked-in certificates.
+
+## arm64 debian package
+
+`make deb-arm64` runs `tools/build-deb.sh` over the static
+`aarch64-unknown-linux-musl` release binaries to build a rootless,
+deterministic `target/behead_<version>_arm64.deb` (`dpkg-deb
+--root-owner-group` with `SOURCE_DATE_EPOCH`). it installs the binaries under
+`/usr/local/bin`, all session scripts under `/usr/local/lib/behead/sessions`,
+default configuration under `/etc/behead/behead.env` and
+`/etc/geoclue/conf.d/90-behead.conf`, a systemd unit at
+`/lib/systemd/system/behead.service`, and helper scripts
+`ensure-certs.sh` and `behead-functionfs.sh` for phones using a usb gadget
+daemon. no private keys are packaged; `postinst` and the service create a
+self-signed fallback in `/etc/behead/certs` only when the directory is empty.
 
 ## protocol sources and quirks
 

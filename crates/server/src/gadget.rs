@@ -3,6 +3,7 @@
 //! through the android open accessory requests, as an accessory with two
 //! bulk endpoints carrying the session.
 
+use crate::log;
 use aap::accessory::{
     self, function_descriptors, Reply, ACCESSORY_ID, FULL_SPEED_PACKET, HIGH_SPEED_PACKET, INITIAL_ID, INTERFACE_NAME,
     MANUFACTURER, PRODUCT, SERIAL, UNPLUG_GRACE_MS,
@@ -42,6 +43,9 @@ const EVENT_UNBIND: u8 = 1;
 const EVENT_ENABLE: u8 = 2;
 const EVENT_DISABLE: u8 = 3;
 const EVENT_SETUP: u8 = 4;
+const EVENT_SUSPEND: u8 = 5;
+const EVENT_RESUME: u8 = 6;
+const AOA_STRING_NAMES: [&str; 6] = ["manufacturer", "model", "description", "version", "uri", "serial"];
 
 /// how /sys/class/udc/*/current_speed names a full speed link
 const FULL_SPEED: &str = "full-speed";
@@ -151,9 +155,18 @@ impl Write for ToHost {
 }
 
 /// bulk packet size for the speed the controller negotiated with the host
-fn packet_size(udc: &str) -> usize {
+fn udc_speed(udc: &str) -> String {
     let speed = fs::read_to_string(Path::new(UDC_CLASS).join(udc).join("current_speed")).unwrap_or_default();
-    usize::from(if speed.trim() == FULL_SPEED { FULL_SPEED_PACKET } else { HIGH_SPEED_PACKET })
+    let trimmed = speed.trim();
+    if trimmed.is_empty() {
+        "unknown".into()
+    } else {
+        trimmed.into()
+    }
+}
+
+fn packet_size(udc: &str) -> usize {
+    usize::from(if udc_speed(udc) == FULL_SPEED { FULL_SPEED_PACKET } else { HIGH_SPEED_PACKET })
 }
 
 impl Gadget {
@@ -203,7 +216,7 @@ impl Gadget {
         let (control_live, control_udc) = (live.clone(), owned.then(|| udc.clone()));
         std::thread::spawn(move || {
             if let Err(e) = control_loop(ep0, control_udc.as_deref(), &control_live) {
-                eprintln!("usb control: {e}");
+                log::info(format!("usb control: {e}"));
                 std::process::exit(1);
             }
         });
@@ -225,19 +238,53 @@ fn set_live(live: &Live, value: bool) {
     live.1.notify_all();
 }
 
+fn describe_aoa_string(setup: &[u8], data: &[u8]) -> String {
+    let index = u16::from_le_bytes([setup[4], setup[5]]) as usize;
+    let label = AOA_STRING_NAMES.get(index).copied().map(str::to_string).unwrap_or_else(|| format!("index {index}"));
+    let trimmed = data.split(|&b| b == 0).next().unwrap_or(data);
+    let clean: String =
+        trimmed.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }).collect();
+    format!("usb: aoa string {label}: {clean}")
+}
+
+fn describe_stall(setup: &[u8]) -> String {
+    let value = u16::from_le_bytes([setup[2], setup[3]]);
+    let index = u16::from_le_bytes([setup[4], setup[5]]);
+    let length = u16::from_le_bytes([setup[6], setup[7]]);
+    format!(
+        "usb: stalled setup type={:#04x} req={:#04x} value={:#06x} index={:#06x} len={length}",
+        setup[0], setup[1], value, index
+    )
+}
+
 /// answer one control request, and say what it asked for
 fn on_setup(ep0: &mut File, setup: &[u8]) -> Result<Reply, String> {
     let reply = accessory::reply(&setup[..SETUP_LENGTH]);
     match reply {
-        Reply::Send(version) => context(ep0.write_all(&version), "answering protocol request")?,
-        Reply::Receive(length) | Reply::Start(length) => {
+        Reply::Send(version) => {
+            context(ep0.write_all(&version), "answering protocol request")?;
+            log::info(format!("usb: aoa get_protocol -> v{}", u16::from_le_bytes(version)));
+        }
+        Reply::Receive(length) => {
+            let mut data = vec![0; length];
+            let n = context(ep0.read(&mut data), "reading accessory request")?;
+            log::info(describe_aoa_string(setup, &data[..n]));
+        }
+        Reply::Start(length) => {
             let mut data = vec![0; length];
             context(ep0.read(&mut data), "reading accessory request")?;
+            log::info("usb: aoa start");
         }
         Reply::Release => drop(context(ep0.read(&mut []), "acknowledging the release request")?),
         // functionfs stalls a request when asked for io in the wrong direction
-        Reply::Stall if setup[0] & USB_DIR_IN != 0 => drop(ep0.read(&mut [])),
-        Reply::Stall => drop(ep0.write(&[])),
+        Reply::Stall => {
+            log::info(describe_stall(setup));
+            if setup[0] & USB_DIR_IN != 0 {
+                drop(ep0.read(&mut []));
+            } else {
+                drop(ep0.write(&[]));
+            }
+        }
     }
     Ok(reply)
 }
@@ -247,7 +294,7 @@ fn on_setup(ep0: &mut File, setup: &[u8]) -> Result<Reply, String> {
 /// so the unit that started the server leaves it down and puts back what
 /// had the port before
 fn release() {
-    eprintln!("the usb host asked for the port: letting go of it");
+    log::info("the usb host asked for the port: letting go of it");
     // SAFETY: a signal to this process, which the server blocks and waits for
     unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
 }
@@ -273,6 +320,7 @@ fn control_loop(mut ep0: File, udc: Option<&str>, live: &Live) -> Result<(), Str
             unplugged = false;
             if let Some(udc) = udc {
                 accessory = false;
+                log::info(format!("usb: unplugged, switching to initial {:04x}:{:04x}", INITIAL_ID.0, INITIAL_ID.1));
                 enumerate(udc, INITIAL_ID)?;
             }
             continue;
@@ -284,21 +332,52 @@ fn control_loop(mut ep0: File, udc: Option<&str>, live: &Live) -> Result<(), Str
                 EVENT_SETUP => match on_setup(&mut ep0, event)? {
                     Reply::Start(_) if !accessory => {
                         accessory = true;
-                        udc.map_or(Ok(()), |udc| enumerate(udc, ACCESSORY_ID))?;
+                        if let Some(udc) = udc {
+                            log::info(format!(
+                                "usb: switching to accessory {:04x}:{:04x}",
+                                ACCESSORY_ID.0, ACCESSORY_ID.1
+                            ));
+                            enumerate(udc, ACCESSORY_ID)?;
+                        }
                     }
                     Reply::Release => release(),
                     _ => {}
                 },
-                EVENT_ENABLE if accessory => {
-                    unplugged = false;
-                    set_live(live, true);
+                EVENT_ENABLE => {
+                    let mode = if accessory { "accessory" } else { "initial" };
+                    let speed = udc.map_or_else(|| "unknown".into(), udc_speed);
+                    log::info(format!("usb: enabled ({mode}, {speed})"));
+                    if accessory {
+                        unplugged = false;
+                        set_live(live, true);
+                    }
                 }
-                EVENT_DISABLE | EVENT_UNBIND if was_live => {
-                    unplugged = true;
-                    set_live(live, false);
+                EVENT_DISABLE | EVENT_UNBIND => {
+                    log::info(if event[8] == EVENT_UNBIND { "usb: unbind" } else { "usb: disabled" });
+                    if was_live {
+                        unplugged = true;
+                        set_live(live, false);
+                    }
                 }
+                EVENT_SUSPEND => log::info("usb: suspended"),
+                EVENT_RESUME => log::info("usb: resumed"),
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_aoa_strings_and_stalled_setup_requests() {
+        let setup = [0x40, 52, 0, 0, 1, 0, 13, 0];
+        assert_eq!(describe_aoa_string(&setup, b"Android Auto\0"), "usb: aoa string model: Android Auto");
+        let extra = [0x40, 52, 0, 0, 9, 0, 4, 0];
+        assert_eq!(describe_aoa_string(&extra, b"a\x01b\0"), "usb: aoa string index 9: a.b");
+        let unknown = [0xc0, 0xee, 0x01, 0x02, 0x04, 0x00, 0x10, 0x00];
+        assert_eq!(describe_stall(&unknown), "usb: stalled setup type=0xc0 req=0xee value=0x0201 index=0x0004 len=16");
     }
 }

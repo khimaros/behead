@@ -4,6 +4,9 @@ Description=android auto server
 After=sys-kernel-config.mount overlay-firstboot.service
 
 [Service]
+# web ui for logs and phone certificates, reachable over the wifi hotspot
+# (10.55.2.1) or ethernet (10.55.1.1). override WEB= in behead.env to disable
+Environment=WEB=0.0.0.0:80
 EnvironmentFile=/etc/behead/behead.env
 # written by `make image-rpi SESSION=...`: the session to show in place of
 # the default video command
@@ -18,12 +21,15 @@ Environment=BEHEAD_MEDIA=/home/behead/media
 # the service restores usb ssh.
 ExecStartPre=-/usr/sbin/modprobe -r g_ether
 ExecStartPre=-/usr/sbin/modprobe uinput
+ExecStartPre=/bin/mkdir -p /var/lib/behead/certs
 # /run/behead, for the socket geoclue reads the car's location from
 RuntimeDirectory=behead
 # AUDIO_CMD and AUDIO_DELAY are empty, which the server takes for none,
 # unless the session has sound. KNOB and BACK are empty unless the session
-# wants other keys from the knob and the back button than most
-ExecStart=/usr/local/bin/behead --usb auto --cert-dir /etc/behead/certs --uinput --knob ${KNOB} --back ${BACK} --nmea-socket /run/behead/nmea.sock --audio-cmd ${AUDIO_CMD} --audio-delay ${AUDIO_DELAY} --video-cmd ${VIDEO_CMD}
+# wants other keys from the knob and the back button than most.
+# /var/lib/behead/certs comes before /etc/behead/certs so keys uploaded via
+# the web ui survive reboots and take priority over the image's certificates
+ExecStart=/usr/local/bin/behead --usb auto --cert-dir /var/lib/behead/certs --cert-dir /etc/behead/certs --web ${WEB} --uinput --knob ${KNOB} --back ${BACK} --nmea-socket /run/behead/nmea.sock --audio-cmd ${AUDIO_CMD} --audio-delay ${AUDIO_DELAY} --video-cmd ${VIDEO_CMD}
 ExecStopPost=/usr/local/bin/behead teardown
 ExecStopPost=-/usr/sbin/modprobe g_ether
 Restart=on-failure

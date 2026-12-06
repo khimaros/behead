@@ -709,15 +709,27 @@ class SessionTest(ServerTest):
         presented = re.findall(rb"tls: presenting certificate subject O=([\w-]+), issuer ", log)
         self.assertEqual(presented, [b"10-first", b"20-second"])
 
-    def test_names_a_frame_marked_encrypted_that_is_not(self):
-        """the Kia EV6 follows its refusal with a two byte frame marked
-        encrypted that is no TLS record. the log shows its bytes, not a
-        decryption error"""
+    def test_survives_unencrypted_unexpected_message_flagged_encrypted(self):
+        """the Kia EV6 sends an unencrypted 0x00ff (unexpected message) with
+        the encrypted flag set. log it as unexpected without breaking TLS or
+        ending the session"""
         headunit = self.connect()
-        headunit.send_raw(0, fakehu.FLAG_BULK | fakehu.FLAG_ENCRYPTED, b"\x00\xff")
+        headunit.run_until(lambda: len(headunit.frames) == FRAME_COUNT)
+        headunit.send_raw(fakehu.SENSOR_CHANNEL, fakehu.FLAG_BULK | fakehu.FLAG_ENCRYPTED, b"\x00\xff")
+        log = self.read_output(self.server.stderr, b"did not expect")
+        self.assertIn(b"the headunit did not expect what the phone last sent on channel 2\n", log)
+        headunit.send(0, fakehu.PING_REQUEST, fakehu.field(1, 99))
+        headunit.run_until(lambda: headunit.received(0, fakehu.PING_RESPONSE))
+        self.assertEqual(headunit.received(0, fakehu.PING_RESPONSE), [fakehu.field(1, 99)])
+
+    def test_names_a_frame_marked_encrypted_that_is_not(self):
+        """any other frame marked encrypted whose payload is not a TLS record
+        ends the session with its bytes logged, not a decryption error"""
+        headunit = self.connect()
+        headunit.send_raw(0, fakehu.FLAG_BULK | fakehu.FLAG_ENCRYPTED, b"\x01\x02")
         log = self.read_output(self.server.stderr, b"session ended")
         self.assertIn(b"session ended: the headunit sent a frame marked encrypted that is not a TLS record "
-                      b"(channel 0, 2 bytes: 00 ff)", log)
+                      b"(channel 0, 2 bytes: 01 02)", log)
 
     @unittest.skipUnless(GOOGLE_CA, "set BEHEAD_GOOGLE_CA to the google automotive link root certificate")
     def test_a_car_trusting_google_rejects_a_self_signed_certificate(self):

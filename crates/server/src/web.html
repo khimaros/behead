@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<title>BEHEAD</title>
+<style>
+:root {
+  --bg: #181c24;
+  --panel: #282e3a;
+  --button: #3e4658;
+  --focus: #4682dc;
+  --text: #e6e6e6;
+  --muted: #98a2b3;
+  --playing: #78dc8c;
+  --warn: #ffc828;
+  --err: #ff4040;
+  --console: #11141b;
+}
+* { box-sizing: border-box; border-radius: 0; }
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+body { display: flex; flex-direction: column; }
+header {
+  background: var(--panel);
+  border-bottom: 3px solid var(--bg);
+  padding: 8px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  margin-right: 8px;
+}
+.brand img {
+  width: 28px;
+  height: 28px;
+  display: block;
+}
+nav { display: flex; gap: 6px; }
+button, .file-btn {
+  appearance: none;
+  border: 0;
+  background: var(--button);
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  letter-spacing: 1px;
+  padding: 10px 16px;
+  cursor: pointer;
+  min-height: 42px;
+  text-transform: uppercase;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+button:hover, .file-btn:hover { filter: brightness(1.12); }
+button:active, .file-btn:active { filter: brightness(0.95); }
+button.active, button.primary { background: var(--focus); }
+button.danger { background: #7a262c; }
+button.small { padding: 6px 12px; min-height: 34px; font-size: 12px; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+.status-bar {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.badge {
+  display: inline-block;
+  padding: 4px 8px;
+  background: var(--button);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+.badge.ok { background: #1e4229; color: var(--playing); }
+.badge.accent { background: var(--focus); color: var(--text); }
+.badge.warn { background: #4f3d12; color: var(--warn); }
+.badge.err { background: #5a1c20; color: #ff8080; }
+main {
+  flex: 1;
+  min-height: 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.view { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; }
+.view.active { display: flex; }
+.toolbar {
+  background: var(--panel);
+  padding: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+input[type="text"], textarea {
+  background: var(--console);
+  color: var(--text);
+  border: 2px solid var(--button);
+  font: inherit;
+  padding: 8px 10px;
+}
+input[type="text"]:focus, textarea:focus {
+  outline: none;
+  border-color: var(--focus);
+}
+#filter { flex: 1; min-width: 160px; min-height: 42px; }
+.log-box {
+  flex: 1;
+  min-height: 240px;
+  background: var(--console);
+  border: 3px solid var(--panel);
+  padding: 10px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+}
+.log-line { padding: 2px 0; border-bottom: 1px solid #1b202b; }
+.log-time { color: var(--muted); margin-right: 8px; }
+.log-tls { color: #8cb8ff; }
+.log-ok { color: var(--playing); }
+.log-err { color: #ff7b7b; }
+.log-event { color: var(--muted); }
+.panel {
+  background: var(--panel);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.section-title {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--muted);
+  text-transform: uppercase;
+  margin: 0;
+}
+.key-list { display: flex; flex-direction: column; gap: 8px; }
+.key-card {
+  background: var(--bg);
+  border-left: 4px solid var(--button);
+  padding: 10px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.key-card.is-active { border-left-color: var(--playing); }
+.key-card.is-expired { border-left-color: var(--err); }
+.key-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.key-name { font-size: 15px; font-weight: 700; }
+.key-meta { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.key-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.field label { font-size: 12px; font-weight: 700; letter-spacing: 1px; color: var(--muted); }
+.file-btn input { display: none; }
+textarea { width: 100%; min-height: 110px; resize: vertical; font-size: 12px; }
+.notice {
+  padding: 10px 12px;
+  font-weight: 700;
+  display: none;
+}
+.notice.show { display: block; }
+.notice.ok { background: #1e4229; color: var(--playing); }
+.notice.err { background: #5a1c20; color: #ff8080; }
+.muted { color: var(--muted); font-size: 12px; }
+#keys-view { overflow: auto; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand"><img src="/logo.svg" alt="behead">BEHEAD</span>
+  <nav>
+    <button id="tab-logs" class="active" type="button">LOGS</button>
+    <button id="tab-keys" type="button">KEYS</button>
+  </nav>
+  <div class="status-bar">
+    <span id="headunit-badge" class="badge">WAITING</span>
+    <span id="stream-badge" class="badge warn">CONNECTING</span>
+  </div>
+</header>
+
+<main>
+  <section id="logs-view" class="view active">
+    <div class="toolbar">
+      <button id="btn-events" type="button">EVENTS: OFF</button>
+      <button id="btn-scroll" class="active" type="button">SCROLL: ON</button>
+      <input id="filter" type="text" placeholder="filter logs...">
+      <button id="btn-copy" type="button">COPY</button>
+      <button id="btn-clear" type="button">CLEAR</button>
+    </div>
+    <div id="log-box" class="log-box"></div>
+  </section>
+
+  <section id="keys-view" class="view">
+    <div class="panel">
+      <div class="field-head">
+        <h2 class="section-title">INSTALLED PHONE CERTIFICATES (TRIED IN ORDER)</h2>
+        <button id="btn-refresh-keys" class="small" type="button">REFRESH</button>
+      </div>
+      <div id="key-list" class="key-list"></div>
+    </div>
+
+    <div id="add-key-panel" class="panel">
+      <h2 class="section-title">ADD CERTIFICATE AND KEY</h2>
+      <div id="writable-note" class="muted"></div>
+      <div id="key-notice" class="notice"></div>
+      <form id="key-form" class="field">
+        <div class="field">
+          <label for="key-name">NAME (SORTED ALPHABETICALLY, E.G. 10-CARSERVICE)</label>
+          <input id="key-name" type="text" placeholder="10-carservice" autocomplete="off" required>
+        </div>
+        <div class="field">
+          <div class="field-head">
+            <label for="key-cert">CERTIFICATE (PEM)</label>
+            <label class="file-btn small">LOAD .CRT FILE<input id="file-cert" type="file" accept=".crt,.pem,.cer"></label>
+          </div>
+          <textarea id="key-cert" placeholder="-----BEGIN CERTIFICATE-----" required></textarea>
+        </div>
+        <div class="field">
+          <div class="field-head">
+            <label for="key-priv">PRIVATE KEY (PEM)</label>
+            <label class="file-btn small">LOAD .KEY FILE<input id="file-key" type="file" accept=".key,.pem"></label>
+          </div>
+          <textarea id="key-priv" placeholder="-----BEGIN PRIVATE KEY-----" required></textarea>
+        </div>
+        <div>
+          <button id="btn-install" class="primary" type="submit">INSTALL KEY</button>
+        </div>
+      </form>
+    </div>
+  </section>
+</main>
+
+<script>
+const el = (id) => document.getElementById(id);
+const logBox = el("log-box");
+const filterInput = el("filter");
+const keyList = el("key-list");
+const keyNotice = el("key-notice");
+
+let includeEvents = false;
+let autoScroll = true;
+let entries = [];
+let stream = null;
+
+function setTab(name) {
+  for (const tab of ["logs", "keys"]) {
+    el(`tab-${tab}`).classList.toggle("active", tab === name);
+    el(`${tab}-view`).classList.toggle("active", tab === name);
+  }
+  if (name === "keys") loadKeys();
+}
+
+el("tab-logs").onclick = () => setTab("logs");
+el("tab-keys").onclick = () => setTab("keys");
+
+function lineClass(entry) {
+  if (entry.kind === "event") return "log-event";
+  const t = entry.text;
+  if (t.includes("rejected") || t.includes("refused") || t.includes("error") || t.includes("ended:") || t.includes("cannot")) return "log-err";
+  if (t.includes("handshake complete") || t.includes("authenticated") || t.includes("video started") || t.includes("installed")) return "log-ok";
+  if (t.startsWith("tls:")) return "log-tls";
+  return "";
+}
+
+function makeLogNode(entry) {
+  const row = document.createElement("div");
+  row.className = "log-line " + lineClass(entry);
+  const ts = document.createElement("span");
+  ts.className = "log-time";
+  ts.textContent = entry.time;
+  const body = document.createElement("span");
+  body.textContent = entry.text;
+  row.append(ts, body);
+  return row;
+}
+
+function matchesFilter(entry) {
+  const q = filterInput.value.trim().toLowerCase();
+  return !q || entry.text.toLowerCase().includes(q) || entry.time.includes(q);
+}
+
+function renderLogs() {
+  logBox.textContent = "";
+  const frag = document.createDocumentFragment();
+  for (const entry of entries) {
+    if (matchesFilter(entry)) frag.appendChild(makeLogNode(entry));
+  }
+  logBox.appendChild(frag);
+  if (autoScroll) logBox.scrollTop = logBox.scrollHeight;
+}
+
+function appendLog(entry) {
+  const prev = entries.length ? entries[entries.length - 1].id : 0;
+  if (prev && entry.id < prev) {
+    entries = [];
+    logBox.textContent = "";
+  } else if (entry.id <= prev) {
+    return;
+  }
+  entries.push(entry);
+  if (entries.length > 2000) entries.shift();
+  if (matchesFilter(entry)) {
+    logBox.appendChild(makeLogNode(entry));
+    while (logBox.childNodes.length > 2000) logBox.removeChild(logBox.firstChild);
+    if (autoScroll) logBox.scrollTop = logBox.scrollHeight;
+  }
+}
+
+function connectStream() {
+  if (stream) stream.close();
+  entries = [];
+  renderLogs();
+  const badge = el("stream-badge");
+  badge.textContent = "CONNECTING";
+  badge.className = "badge warn";
+  stream = new EventSource(`/api/logs/stream?events=${includeEvents ? 1 : 0}`);
+  stream.onopen = () => {
+    badge.textContent = "LIVE";
+    badge.className = "badge ok";
+  };
+  stream.onmessage = (ev) => {
+    try { appendLog(JSON.parse(ev.data)); } catch (_) {}
+  };
+  stream.onerror = () => {
+    badge.textContent = "RECONNECTING";
+    badge.className = "badge warn";
+  };
+}
+
+el("btn-events").onclick = () => {
+  includeEvents = !includeEvents;
+  el("btn-events").textContent = `EVENTS: ${includeEvents ? "ON" : "OFF"}`;
+  el("btn-events").classList.toggle("active", includeEvents);
+  connectStream();
+};
+
+el("btn-scroll").onclick = () => {
+  autoScroll = !autoScroll;
+  el("btn-scroll").textContent = `SCROLL: ${autoScroll ? "ON" : "OFF"}`;
+  el("btn-scroll").classList.toggle("active", autoScroll);
+  if (autoScroll) logBox.scrollTop = logBox.scrollHeight;
+};
+
+filterInput.oninput = renderLogs;
+
+el("btn-copy").onclick = async () => {
+  const text = entries.filter(matchesFilter).map((e) => `${e.time} ${e.text}`).join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    el("btn-copy").textContent = "COPIED";
+    setTimeout(() => { el("btn-copy").textContent = "COPY"; }, 1200);
+  } catch (_) {}
+};
+
+el("btn-clear").onclick = async () => {
+  await fetch("/api/logs/clear", { method: "POST" });
+  entries = [];
+  renderLogs();
+};
+
+async function pollStatus() {
+  try {
+    const res = await fetch("/api/status");
+    if (!res.ok) return;
+    const s = await res.json();
+    const badge = el("headunit-badge");
+    if (s.connected) {
+      badge.textContent = s.video_mode ? `CONNECTED ${s.video_mode}` : (s.authenticated ? "AUTHENTICATED" : "HANDSHAKING");
+      badge.className = "badge ok";
+    } else {
+      badge.textContent = `WAITING (${s.transport.toUpperCase()})`;
+      badge.className = "badge";
+    }
+  } catch (_) {}
+}
+
+function showNotice(ok, message) {
+  keyNotice.textContent = message;
+  keyNotice.className = "notice show " + (ok ? "ok" : "err");
+}
+
+function makeBadge(label, cls) {
+  const span = document.createElement("span");
+  span.className = "badge " + cls;
+  span.textContent = label;
+  return span;
+}
+
+async function loadKeys() {
+  const res = await fetch("/api/keys");
+  if (!res.ok) return;
+  const data = await res.json();
+  keyList.textContent = "";
+  const writable = data.writable_dir;
+  el("writable-note").textContent = writable
+    ? `saved to ${writable} (persisted across reboots on RPi4)`
+    : "read-only mode: start behead with --cert-dir to install or remove keys";
+  el("btn-install").disabled = !writable;
+
+  for (const k of data.keys) {
+    const card = document.createElement("div");
+    card.className = "key-card" + (k.active ? " is-active" : "") + (k.expired ? " is-expired" : "");
+    const left = document.createElement("div");
+    const head = document.createElement("div");
+    head.className = "key-head";
+    const name = document.createElement("span");
+    name.className = "key-name";
+    name.textContent = `#${k.index + 1} ${k.name}`;
+    head.appendChild(name);
+    if (k.active) head.appendChild(makeBadge("NEXT", "ok"));
+    if (k.expired) head.appendChild(makeBadge("EXPIRED", "err"));
+    head.appendChild(makeBadge(k.removable ? "CUSTOM" : "BUILT-IN", k.removable ? "accent" : ""));
+
+    const meta = document.createElement("div");
+    meta.className = "key-meta";
+    meta.textContent = `subject: ${k.subject || "(unknown)"} | issuer: ${k.issuer || "(unknown)"} | valid: ${k.valid_from || "?"} to ${k.valid_until || "?"} | ${k.path}`;
+    left.append(head, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "key-actions";
+    if (!k.active) {
+      const useBtn = document.createElement("button");
+      useBtn.className = "small";
+      useBtn.type = "button";
+      useBtn.textContent = "USE NEXT";
+      useBtn.onclick = async () => {
+        const r = await fetch(`/api/keys/${k.index}/select`, { method: "POST" });
+        const body = await r.json();
+        showNotice(r.ok, r.ok ? `next connection will offer ${k.name}` : (body.error || "failed"));
+        loadKeys();
+      };
+      actions.appendChild(useBtn);
+    }
+    if (k.removable) {
+      const delBtn = document.createElement("button");
+      delBtn.className = "small danger";
+      delBtn.type = "button";
+      delBtn.textContent = "DELETE";
+      delBtn.onclick = async () => {
+        const r = await fetch(`/api/keys/${encodeURIComponent(k.name)}`, { method: "DELETE" });
+        const body = await r.json();
+        showNotice(r.ok, r.ok ? `removed ${k.name}` : (body.error || "failed"));
+        loadKeys();
+      };
+      actions.appendChild(delBtn);
+    }
+    card.append(left, actions);
+    keyList.appendChild(card);
+  }
+}
+
+el("btn-refresh-keys").onclick = loadKeys;
+
+function bindFile(inputId, targetId, suggestName) {
+  el(inputId).onchange = async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    el(targetId).value = await file.text();
+    if (suggestName && !el("key-name").value.trim()) {
+      el("key-name").value = file.name.replace(/\.(crt|key|pem|cer)$/i, "");
+    }
+  };
+}
+bindFile("file-cert", "key-cert", true);
+bindFile("file-key", "key-priv", false);
+
+el("key-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const name = el("key-name").value.trim();
+  const cert = el("key-cert").value;
+  const key = el("key-priv").value;
+  const res = await fetch("/api/keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, cert, key }),
+  });
+  const body = await res.json();
+  if (res.ok) {
+    showNotice(true, `installed ${body.name}; next headunit connection will use it`);
+    el("key-form").reset();
+    loadKeys();
+  } else {
+    showNotice(false, body.error || "failed to install key");
+  }
+};
+
+connectStream();
+pollStatus();
+setInterval(pollStatus, 2000);
+</script>
+</body>
+</html>

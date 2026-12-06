@@ -9,19 +9,17 @@ import os
 import pathlib
 import queue
 import signal
+import socket
 import sys
 import tempfile
-
-import usb.core
-import usb.util
 
 # the page is the viewer the headed tests use
 os.environ.setdefault("BEHEAD_HEADED", "1")
 for tier in ("e2e", "vm"):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / tier))
 import fakehu
+from test_device import parse_tcp_target
 import test_session as tcp
-import test_usb as usb_tier
 import viewer
 
 ACTIONS = {"down": fakehu.TOUCH_DOWN, "move": fakehu.TOUCH_MOVED, "up": fakehu.TOUCH_UP}
@@ -49,6 +47,10 @@ def fresh_accessory():
     """the device as an accessory with no session under way. one left in
     accessory mode by a run that was killed still has its old session, which
     a bus reset ends. it stays an accessory through the reset"""
+    import usb.core
+    import usb.util
+    import test_usb as usb_tier
+
     stale = usb_tier.find(usb_tier.ACCESSORY_ID)
     if stale:
         try:
@@ -56,14 +58,23 @@ def fresh_accessory():
         except usb.core.USBError:
             pass  # already off the bus
         usb.util.dispose_resources(stale)
-    return usb_tier.switch_to_accessory()
+    return usb_tier.UsbLink(usb_tier.switch_to_accessory())
+
+
+def open_link():
+    target = parse_tcp_target()
+    if target is not None:
+        sock = socket.create_connection(target, timeout=10)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return sock
+    return fresh_accessory()
 
 
 def main():
     signal.signal(signal.SIGTERM, stop)
     with tempfile.TemporaryDirectory() as directory:
         car = tcp.make_v1_cert(pathlib.Path(directory), "car")
-        link = usb_tier.UsbLink(fresh_accessory())
+        link = open_link()
         try:
             headunit = fakehu.FakeHeadunit(link, *car, keycodes=viewer.KEYCODES)
             # the tests keep their last picture up for a while; this should just stop

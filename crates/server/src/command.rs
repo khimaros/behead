@@ -30,7 +30,7 @@ pub fn spawn(command: &str, stdout: Stdio) -> std::io::Result<Child> {
 }
 
 /// in a forked child: ask the kernel for SIGTERM when the spawning thread exits
-fn terminate_with_parent() -> std::io::Result<()> {
+pub fn terminate_with_parent() -> std::io::Result<()> {
     // SAFETY: PR_SET_PDEATHSIG takes a signal number and changes nothing else
     match unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } {
         0 => Ok(()),
@@ -74,5 +74,7 @@ pub fn stop(child: &mut Child) {
 /// whatever is left of its group
 pub fn finish(child: &mut Child) {
     wait_briefly(child);
-    stop(child);
+    if matches!(child.try_wait(), Ok(None)) {
+        stop(child);
+    }
 }

@@ -472,7 +472,7 @@ sensor seen before startup):
     make vm && make test-vm        # USB gadget, RPi4 service, OpenAuto, and desktop tests in VM
     make test-dhu                  # Google's DHU over TCP (after `make dhu`)
     make test-device               # laptop as headunit against a cabled RPi4
-    make test-device DEVICE_TCP=192.168.1.50:5277  # tier 2 tests over TCP against a phone
+    make test-device DEVICE_TCP=192.0.2.50:5277    # tier 2 tests over TCP against a phone
     make test-device DEVICE=esp32  # laptop as headunit against a cabled ESP32-P4
 
 tests run headless by default. pass `HEADED=1` to watch live in a browser

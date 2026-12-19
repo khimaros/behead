@@ -326,7 +326,7 @@ fn control_loop(mut ep0: File, udc: Option<&str>, live: &Live) -> Result<(), Str
             continue;
         }
         let n = context(ep0.read(&mut events), "reading usb events")?;
-        for event in events[..n].chunks_exact(FFS_EVENT_LEN) {
+        for event in events[..n].as_chunks::<FFS_EVENT_LEN>().0 {
             let was_live = *live.0.lock().unwrap();
             match event[8] {
                 EVENT_SETUP => match on_setup(&mut ep0, event)? {

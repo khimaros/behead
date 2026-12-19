@@ -134,8 +134,8 @@ CLEAN_DATA := $(RPI_FLATPAK) $(RPI_MAPS) $(RPI_COMAPS) $(RPI_WAYDROID) $(RPI_CAC
 # images on the pi and on boards, and a car that accepted one is shown another after a rebuild. nor rpi/images/*.img.gz,
 # which are flashable
 
-.PHONY: build build-rpi deb-arm64 build-esp32 test test-e2e test-e2e-rpi vm test-vm demo-vm dhu test-dhu demo-dhu certs-rpi sessions-rpi image-rpi \
-	flash-rpi release-rpi ota-rpi deploy-rpi certs-esp32 flash-esp32 monitor-esp32 test-device headunit precommit \
+.PHONY: build build-rpi deb-arm64 build-esp32 lint test test-e2e test-e2e-rpi vm test-vm demo-vm dhu test-dhu demo-dhu certs-rpi sessions-rpi image-rpi \
+	flash-rpi release-rpi ota-rpi deploy-rpi certs-esp32 flash-esp32 monitor-esp32 test-device headunit precommit bump \
 	clean clean-build clean-intermediates clean-deps clean-data
 
 build:
@@ -366,10 +366,19 @@ headunit:
 	cd $(DEVICE_TEST_DIR) && BEHEAD_DEVICE_TCP=$(DEVICE_TCP) \
 		$(if $(DEVICE_TCP),python3,uv run --no-project --with $(PYUSB) python) headunit.py
 
-precommit:
+lint:
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
-	$(MAKE) test test-e2e
+
+precommit:
+	$(MAKE) lint test test-e2e
+
+# file-only version bump (no git mutations). defaults to LEVEL=minor (patch -> 0);
+# override with LEVEL=patch|minor|major or VERSION=X.Y.Z
+LEVEL ?= minor
+VERSION ?=
+bump:
+	python3 tools/bump.py --level $(LEVEL) $(if $(VERSION),--version $(VERSION))
 
 clean-build:
 	cargo clean
@@ -378,7 +387,7 @@ clean-build:
 clean-intermediates:
 	for t in $(CLEAN_INTERMEDIATES); do [ ! -d $$t ] || { \
 		find $$t -regextype posix-extended ! -type d ! -name CACHEDIR.TAG \
-			\( -name '*.d' -o ! -regex "$$t/([^/]+/)?release/[^/]+" \) -delete && \
+			\( -name '*.d' -o -name '.*' -o ! -regex "$$t/([^/]+/)?release/[^/]+" \) -delete && \
 		find $$t -mindepth 1 -type d -empty -delete; } || exit 1; done
 
 clean-deps:

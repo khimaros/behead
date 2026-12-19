@@ -2,3 +2,6 @@
 
 # encoder for the default video command
 ffmpeg
+# upgraded from trixie-backports (10.6+) for ml-dsa ssh user keys
+openssh-server
+openssh-client

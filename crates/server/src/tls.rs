@@ -142,6 +142,8 @@ fn build_config(
     let info = certs.first().and_then(|cert| x509::info(cert));
     let described = certs.first().and_then(|cert| x509::describe(cert));
     let description = format!("{} ({})", described.as_deref().unwrap_or("(unreadable)"), label.display());
+    // android auto uses tls 1.2 only; ring keeps static cross builds small without post-quantum kx
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = Arc::new(AnyHeadunit(provider.signature_verification_algorithms));
     let config = ServerConfig::builder_with_provider(provider as Arc<CryptoProvider>)
@@ -394,8 +396,10 @@ fn describe_client_hello(record: &[u8]) -> Option<String> {
     let suites_len = u16::from_be_bytes([*hello.get(suites_at)?, *hello.get(suites_at + 1)?]) as usize;
     let suites = hello.get(suites_at + 2..suites_at + 2 + suites_len)?;
     let names: Vec<String> = suites
-        .chunks_exact(2)
-        .map(|pair| format!("{:?}", CipherSuite::from(u16::from_be_bytes([pair[0], pair[1]]))))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| format!("{:?}", CipherSuite::from(u16::from_be_bytes(pair))))
         .collect();
     Some(format!("{:?} with cipher suites {}", ProtocolVersion::from(version), names.join(" ")))
 }

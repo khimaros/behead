@@ -163,11 +163,17 @@ mod tests {
     #[test]
     fn reads_marked_letters_as_plain_ones() {
         for (marked, read) in [
-            ("RÜFÜS DU SOL", "RUFUS DU SOL"),
-            ("Röyksopp & Róisín", "ROYKSOPP & ROISIN"),
-            ("Đen Vâu - Lối Nhỏ ft. Phương Anh Đào", "DEN VAU - LOI NHO FT. PHUONG ANH DAO"),
-            ("Mười Năm ft. Ngọc Linh", "MUOI NAM FT. NGOC LINH"),
-            ("Łódź, Dvořák, Ångström, façade, Straße", "LODZ, DVORAK, ANGSTROM, FACADE, STRASE"),
+            ("R\u{00dc}F\u{00dc}S DU SOL", "RUFUS DU SOL"),
+            ("R\u{00f6}yksopp & R\u{00f3}is\u{00ed}n", "ROYKSOPP & ROISIN"),
+            (
+                "\u{0110}en V\u{00e2}u - L\u{1ed1}i Nh\u{1ecf} ft. Ph\u{01b0}\u{01a1}ng Anh \u{0110}\u{00e0}o",
+                "DEN VAU - LOI NHO FT. PHUONG ANH DAO",
+            ),
+            ("M\u{01b0}\u{1edd}i N\u{0103}m ft. Ng\u{1ecd}c Linh", "MUOI NAM FT. NGOC LINH"),
+            (
+                "\u{0141}\u{00f3}d\u{017a}, Dvo\u{0159}\u{00e1}k, \u{00c5}ngstr\u{00f6}m, fa\u{00e7}ade, Stra\u{00df}e",
+                "LODZ, DVORAK, ANGSTROM, FACADE, STRASE",
+            ),
         ] {
             assert_eq!(plain(marked).to_uppercase(), read);
         }
@@ -182,7 +188,10 @@ mod tests {
     #[test]
     fn leaves_what_it_has_no_plain_form_for() {
         assert_eq!(plain("plain 123 (ok)"), "plain 123 (ok)");
-        assert_eq!(plain("秋川雅史 ǂ ʃ"), "秋川雅史 ǂ ʃ");
+        assert_eq!(
+            plain("\u{79cb}\u{5ddd}\u{96c5}\u{53f2} \u{01c2} \u{0283}"),
+            "\u{79cb}\u{5ddd}\u{96c5}\u{53f2} \u{01c2} \u{0283}"
+        );
     }
 
     #[test]

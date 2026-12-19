@@ -270,7 +270,7 @@ mod tests {
     }
 
     fn left(pcm: &[u8]) -> impl Iterator<Item = i16> + '_ {
-        pcm.chunks_exact(4).map(|frame| i16::from_le_bytes([frame[0], frame[1]]))
+        pcm.as_chunks::<4>().0.iter().map(|frame| i16::from_le_bytes([frame[0], frame[1]]))
     }
 
     /// a directory of wav files, each a second of one pitch at 44100 hz

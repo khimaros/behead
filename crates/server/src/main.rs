@@ -30,6 +30,7 @@ const USAGE: &str =
               [--audio-delay MS] [--usb UDC] [--functionfs DIR] [--listen ADDR] [--web ADDR] [--uinput] [--knob KEYS]
               [--back KEY] [--nmea-socket PATH] [--max-height LINES]
        behead teardown
+       behead --version | -V
 
   --cert FILE      phone certificate, pem
   --key FILE       phone private key, pem, for the --cert before it
@@ -71,7 +72,9 @@ const USAGE: &str =
   --max-height LINES  when the headunit asks for a taller picture than this,
                    send the largest it offers that is not, if there is one
 
-  teardown         remove a usb gadget left behind by an earlier run";
+  teardown         remove a usb gadget left behind by an earlier run
+  -V, --version    print version and exit";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_LISTEN: &str = "127.0.0.1:5277";
 const TEARDOWN_COMMAND: &str = "teardown";
 const AUTO_UDC: &str = "auto";
@@ -514,8 +517,13 @@ fn run_usb(
 }
 
 fn run() -> Result<(), String> {
-    if std::env::args().nth(1).as_deref() == Some(TEARDOWN_COMMAND) {
-        return gadget::teardown();
+    match std::env::args().nth(1).as_deref() {
+        Some(TEARDOWN_COMMAND) => return gadget::teardown(),
+        Some("-V" | "--version") => {
+            println!("behead {VERSION}");
+            return Ok(());
+        }
+        _ => {}
     }
     let config = parse_args(std::env::args().skip(1)).map_err(|e| format!("{e}\n{USAGE}"))?;
     // block signals before any background thread (web, nmea, gadget) starts

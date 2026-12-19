@@ -1,0 +1,6 @@
+Explanation: debian trixie ships openssh 10.0, which lacks post-quantum
+Explanation: ml-dsa user key types (ssh-mldsa44-ed25519). take openssh
+Explanation: from trixie-backports so modern ssh keys work out of the box
+Package: openssh-server openssh-client openssh-sftp-server openssh-common
+Pin: release n=trixie-backports
+Pin-Priority: 600

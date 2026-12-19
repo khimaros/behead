@@ -321,7 +321,7 @@ impl Client {
         let Some(pool) = pool.as_mut() else { return Ok(()) };
         let Some(index) = pool.buffers.iter().position(|&(_, busy)| !busy) else { return Ok(()) };
         let rgb = app.draw(pool.width, pool.height);
-        let pixels: Vec<u8> = rgb.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 0xff]).collect();
+        let pixels: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[2], p[1], p[0], 0xff]).collect();
         pool.file.write_all_at(&pixels, index as u64 * pixels.len() as u64).map_err(|e| format!("memfd: {e}"))?;
         pool.buffers[index].1 = true;
         connection.request(window.surface, 1, &[Arg::Uint(pool.buffers[index].0), Arg::Int(0), Arg::Int(0)]);

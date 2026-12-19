@@ -306,3 +306,25 @@ class RpiSessions(unittest.TestCase):
         for chosen in ({"SESSION": "lib"}, {"SESSIONS": "phosh gnome"}):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.collect(**chosen)
+
+    def test_rpi_image_pins_openssh_from_trixie_backports(self):
+        """debian trixie's openssh 10.0 lacks ml-dsa user keys; trixie-backports
+        provides openssh 10.6+ for ssh-mldsa44-ed25519 keys"""
+        depends = (ROOT / "rpi/depends/behead").read_text().splitlines()
+        packages = [line.strip() for line in depends if line.strip() and not line.strip().startswith("#")]
+        self.assertIn("openssh-server", packages)
+        self.assertIn("openssh-client", packages)
+
+        source = ROOT / "rpi/overlay/etc/apt/sources.list.d/trixie-backports.sources"
+        self.assertTrue(source.is_file(), "missing trixie-backports apt source")
+        self.assertIn("Suites: trixie-backports", source.read_text())
+
+        pin_file = ROOT / "rpi/overlay/etc/apt/preferences.d/openssh"
+        self.assertTrue(pin_file.is_file(), "missing openssh apt pin")
+        pin = pin_file.read_text()
+        for pkg in ("openssh-server", "openssh-client", "openssh-sftp-server", "openssh-common"):
+            self.assertRegex(pin, rf"(?m)^Package: .*\b{re.escape(pkg)}\b")
+        self.assertRegex(pin, r"(?m)^Pin: release n=trixie-backports$")
+        priority = re.search(r"(?m)^Pin-Priority:\s*(\d+)$", pin)
+        self.assertIsNotNone(priority)
+        self.assertGreater(int(priority.group(1)), 500)

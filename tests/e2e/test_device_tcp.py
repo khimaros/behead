@@ -48,21 +48,21 @@ class DeviceTcpTest(tcp.ServerTest):
 
     def test_make_test_device_passes_tcp_target(self):
         planned = subprocess.run(
-            ["make", "-n", "-C", tcp.ROOT, "test-device", "DEVICE_TCP=192.168.1.50:5277"],
+            ["make", "-n", "-C", tcp.ROOT, "test-device", "DEVICE_TCP=192.0.2.50:5277"],
             check=True,
             capture_output=True,
             text=True,
         ).stdout
-        self.assertIn("BEHEAD_DEVICE_TCP=192.168.1.50:5277", planned)
+        self.assertIn("BEHEAD_DEVICE_TCP=192.0.2.50:5277", planned)
 
     def test_make_headunit_passes_tcp_target_and_headunit_parses_ipv6(self):
         planned = subprocess.run(
-            ["make", "-n", "-C", tcp.ROOT, "headunit", "OPEN=", "DEVICE_TCP=192.168.1.50:5277"],
+            ["make", "-n", "-C", tcp.ROOT, "headunit", "OPEN=", "DEVICE_TCP=192.0.2.50:5277"],
             check=True,
             capture_output=True,
             text=True,
         ).stdout
-        self.assertIn("BEHEAD_DEVICE_TCP=192.168.1.50:5277", planned)
+        self.assertIn("BEHEAD_DEVICE_TCP=192.0.2.50:5277", planned)
         self.assertNotIn("pyusb", planned)
 
         check = subprocess.run(

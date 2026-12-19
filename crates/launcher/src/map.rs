@@ -192,7 +192,7 @@ impl Map {
         }
         let heads = source.read(HEAD as u32, head[5] as usize * LEVEL_HEAD)?;
         let mut table = (HEAD + heads.len()) as u32;
-        let levels = heads.chunks_exact(LEVEL_HEAD).map(|head| {
+        let levels = heads.as_chunks::<LEVEL_HEAD>().0.iter().map(|head| {
             let (columns, rows) = (number(head, 12, 2), number(head, 14, 2));
             let level = Level {
                 shift: head[0].into(),
@@ -333,7 +333,7 @@ fn decode(shift: u32, column: u32, row: u32, mut features: &[u8]) -> Square {
             NAME => square.names.push((at(body), plain(&String::from_utf8_lossy(&body[5..])))),
             kind if (kind as usize) < KINDS => {
                 let shapes = &mut square.shapes[kind as usize];
-                shapes.points.extend(body.chunks_exact(4).map(at));
+                shapes.points.extend(body.as_chunks::<4>().0.iter().map(|chunk| at(chunk)));
                 shapes.ends.push(shapes.points.len() as u32);
             }
             _ => {}
@@ -445,7 +445,7 @@ fn fill(surface: &mut impl Surface, outline: &[(i64, i64)], colour: [u8; 3]) {
         crossings.clear();
         crossings.extend(among.iter().map(|(a, b)| a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1)));
         crossings.sort_unstable();
-        for pair in crossings.chunks_exact(2) {
+        for pair in crossings.as_chunks::<2>().0 {
             surface.rect(pair[0], y, (pair[1] - pair[0]).max(1) as u32, 1, colour);
         }
     }

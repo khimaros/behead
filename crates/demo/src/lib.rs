@@ -150,7 +150,7 @@ impl Surface for Canvas {
         let columns = clip(x, width, self.width);
         for row in clip(y, height, self.height) {
             let start = (row * self.width as usize + columns.start) * 3;
-            self.pixels[start..start + columns.len() * 3].chunks_exact_mut(3).for_each(|p| p.copy_from_slice(&colour));
+            self.pixels[start..start + columns.len() * 3].as_chunks_mut::<3>().0.fill(colour);
         }
     }
 }

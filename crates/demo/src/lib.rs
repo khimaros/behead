@@ -11,11 +11,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-const BACKGROUND: [u8; 3] = [24, 28, 36];
-const TEXT: [u8; 3] = [230, 230, 230];
-const TRAIL: [u8; 3] = [90, 96, 110];
-const BAR: [u8; 3] = [70, 130, 220];
-const LABEL: [u8; 3] = [0, 0, 0];
+const BACKGROUND: [u8; 3] = [9, 9, 11];
+const TEXT: [u8; 3] = [236, 236, 238];
+const TRAIL: [u8; 3] = [139, 139, 146];
+const BAR: [u8; 3] = [59, 130, 246];
+const LABEL: [u8; 3] = [9, 9, 11];
 /// finger markers, chosen by pointer id
 const POINTER_COLOURS: [[u8; 3]; 4] = [[255, 64, 64], [64, 220, 96], [255, 200, 40], [200, 90, 255]];
 const MARKER: u32 = 48;
@@ -86,40 +86,7 @@ fn clip(start: i64, length: u32, limit: u32) -> Range<usize> {
     start.clamp(0, limit as i64) as usize..(start + length as i64).clamp(0, limit as i64) as usize
 }
 
-/// something the demo can draw on, in colours given as rgb, whatever it
-/// keeps its pixels as
-pub trait Surface {
-    /// width and height in pixels
-    fn size(&self) -> (u32, u32);
-
-    fn fill(&mut self, colour: [u8; 3]);
-
-    /// a filled rectangle, clipped to the surface
-    fn rect(&mut self, x: i64, y: i64, width: u32, height: u32, colour: [u8; 3]);
-
-    /// a run of a glyph's row as one rectangle: a rectangle for each of its
-    /// dots costs the esp32-p4 a picture's time over a screen of names
-    fn text(&mut self, x: i64, y: i64, scale: u32, colour: [u8; 3], text: &str) {
-        for (index, c) in text.chars().enumerate() {
-            let left = x + (index as u32 * ADVANCE * scale) as i64;
-            for (row, &bits) in font::glyph(c).iter().enumerate() {
-                let set = |column: u32| column < font::WIDTH && bits & (1 << (font::WIDTH - 1 - column)) != 0;
-                let mut column = 0;
-                while column < font::WIDTH {
-                    let start = column;
-                    while set(column) {
-                        column += 1;
-                    }
-                    if column > start {
-                        let (px, py) = (left + (start * scale) as i64, y + (row as u32 * scale) as i64);
-                        self.rect(px, py, (column - start) * scale, scale, colour);
-                    }
-                    column += 1;
-                }
-            }
-        }
-    }
-}
+pub use behead_dash::Surface;
 
 /// a picture as rgb24, top row first
 pub struct Canvas {

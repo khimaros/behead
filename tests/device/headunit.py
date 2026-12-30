@@ -27,7 +27,8 @@ ACTIONS = {"down": fakehu.TOUCH_DOWN, "move": fakehu.TOUCH_MOVED, "up": fakehu.T
 # from the car's location sensor, with no time and nothing but the place
 CONTROLS = {"button": fakehu.FakeHeadunit.button, "turn": fakehu.FakeHeadunit.turn,
             "location": lambda headunit, latitude, longitude: headunit.sense(
-                fakehu.SENSOR_LOCATION, None, latitude, longitude)}
+                fakehu.SENSOR_LOCATION, None, latitude, longitude),
+            "sensor": fakehu.FakeHeadunit.sense}
 
 
 def waiting(events):
@@ -58,7 +59,16 @@ def fresh_accessory():
         except usb.core.USBError:
             pass  # already off the bus
         usb.util.dispose_resources(stale)
-    return usb_tier.UsbLink(usb_tier.switch_to_accessory())
+    link = usb_tier.UsbLink(usb_tier.switch_to_accessory())
+    # discard any stale bulk IN packet left in the device TX FIFO from a prior session
+    link.settimeout(0.05)
+    try:
+        while link.recv(65536):
+            pass
+    except TimeoutError:
+        pass
+    link.settimeout(usb_tier.USB_TIMEOUT)
+    return link
 
 
 def open_link():
@@ -81,15 +91,26 @@ def main():
             atexit.unregister(headunit.viewer.linger)
             headunit.handshake()
             while True:
-                # the device streams steadily, so this returns every frame
-                headunit.step()
+                # short poll between messages so touches and telemetry reach
+                # low-fps devices (such as Flipper Zero) promptly without timing out
+                try:
+                    headunit.step(idle_timeout=0.2)
+                except TimeoutError:
+                    pass
                 for action, x, y in waiting(headunit.viewer.touches):
                     headunit.touch(ACTIONS[action], [(0, x, y)])
-                for kind, keycode, value in waiting(headunit.viewer.controls):
-                    CONTROLS[kind](headunit, keycode, value)
+                for kind, *args in waiting(headunit.viewer.controls):
+                    CONTROLS[kind](headunit, *args)
         except KeyboardInterrupt:
             pass
         finally:
+            try:
+                headunit.send(0, fakehu.SHUTDOWN_REQUEST, fakehu.field(1, 1))
+                for _ in range(4):
+                    if headunit.step(idle_timeout=0.25)[1] == fakehu.SHUTDOWN_RESPONSE:
+                        break
+            except Exception:
+                pass
             link.close()
 
 

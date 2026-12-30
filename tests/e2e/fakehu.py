@@ -193,10 +193,16 @@ class FakeHeadunit:
             except ssl.SSLWantReadError:
                 return plain
 
-    def recv(self):
+    def recv(self, idle_timeout=None):
         """read frames until one whole message is assembled"""
         while True:
-            channel, flags, length = struct.unpack(">BBH", self.read_exact(4))
+            if idle_timeout is not None and not self.buffer and not self.partial:
+                self.sock.settimeout(idle_timeout)
+            try:
+                channel, flags, length = struct.unpack(">BBH", self.read_exact(4))
+            finally:
+                if idle_timeout is not None:
+                    self.sock.settimeout(TIMEOUT)
             if flags & FLAG_BULK == FLAG_FIRST:
                 self.read_exact(4)
                 self.multi_frame_messages += 1
@@ -242,9 +248,9 @@ class FakeHeadunit:
         """one frame exactly as given, such as one a car marks encrypted that is not"""
         self.sock.sendall(struct.pack(">BBH", channel, flags, len(payload)) + payload)
 
-    def step(self):
+    def step(self, idle_timeout=None):
         """receive one message and answer it the way a headunit would"""
-        channel, flags, message_id, body = self.recv()
+        channel, flags, message_id, body = self.recv(idle_timeout=idle_timeout)
         control = channel == 0 or flags & FLAG_CONTROL
         if control and message_id == SERVICE_DISCOVERY_REQUEST:
             self.send(0, SERVICE_DISCOVERY_RESPONSE,

@@ -27,8 +27,8 @@ GEOCLUE_CONF = ROOT / "sessions/geoclue.conf"
 INSTALLED = {
     OVERLAY / "etc/systemd/system" / UNIT: pathlib.Path("/etc/systemd/system") / UNIT,
     DEFAULT_ENV: pathlib.Path("/etc/behead/behead.env"),
-    ROOT / "target/debug/behead": pathlib.Path("/usr/local/bin/behead"),
-    ROOT / "target/debug/behead-demo": pathlib.Path("/usr/local/bin/behead-demo"),
+    ROOT / "target/release/behead": pathlib.Path("/usr/local/bin/behead"),
+    ROOT / "target/release/behead-demo": pathlib.Path("/usr/local/bin/behead-demo"),
 }
 CERTS = pathlib.Path("/etc/behead/certs")
 USB_ETHERNET = "g_ether"

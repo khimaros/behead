@@ -54,7 +54,7 @@ class WebTest(ServerTest):
         self.assertEqual(status, 200)
         self.assertIn("text/html", ctype)
         html = body.decode()
-        for token in ("#181c24", "#282e3a", "#4682dc", "#78dc8c", "BEHEAD", "LOGS", "KEYS", "/logo.svg", "/favicon.svg"):
+        for token in ("#09090b", "#121215", "#ececee", "#3b82f6", "#4ade80", "BEHEAD", "LOGS", "KEYS", "/logo.svg", "/favicon.svg"):
             self.assertIn(token, html)
 
         for asset in ("/logo.svg", "/favicon.svg"):
@@ -62,8 +62,9 @@ class WebTest(ServerTest):
             self.assertEqual(status, 200)
             self.assertIn("image/svg+xml", ctype)
             self.assertIn(b"<svg", svg)
-            self.assertIn(b"#4682dc", svg)
-            self.assertIn(b"#78dc8c", svg)
+            self.assertIn(b'viewBox="0 0 48 48"', svg)
+            self.assertIn(b"#2563eb", svg)
+            self.assertIn(b"#4ade80", svg)
 
         before = self.get_json("/api/status")
         self.assertEqual(before["transport"], "tcp")

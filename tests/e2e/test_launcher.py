@@ -15,13 +15,14 @@ import wave
 import fakehu
 import test_session as tcp
 
-LAUNCHER = pathlib.Path(os.environ.get("BEHEAD_LAUNCHER_BIN", tcp.ROOT / "target/debug/behead-launcher"))
+LAUNCHER = pathlib.Path(os.environ.get("BEHEAD_LAUNCHER_BIN", tcp.ROOT / "target/release/behead-launcher"))
 SESSION = tcp.ROOT / "sessions/launcher.sh"
 WIDTH, HEIGHT = 800, 480
 ENCODE = ("ffmpeg -loglevel error -f rawvideo -pix_fmt rgb24 -s {width}x{height} -r {fps} -i - -pix_fmt yuv420p "
           "-c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -g {fps} -f h264 -")
 # where things are on a screen of that size
 MUSIC_TILE, INPUT_TILE = (200, 240), (600, 240)
+DASH_TILE, BACK_BTN = (150, 360), (60, 24)
 FIRST_LINE, SECOND_LINE = (200, 69), (200, 111)
 PLAY_PAUSE = (600, 456)
 # in the music tile, in the first of two rows of three, clear of its name,
@@ -40,6 +41,8 @@ AMPLITUDE = 8000
 SETTLE, LISTEN = 1.0, 0.5
 BYTES_PER_SECOND = tcp.MEDIA_BYTES_PER_SECOND
 WARMUP_FRAMES = 10
+LIVE_GAP = 0.015
+IDR = 5
 # the map's tile, between the other two, and a car east of nashville, in
 # degrees times ten million. the road through it reaches this many degrees
 # each way, which the map as it opens draws 230 pixels long each way
@@ -142,11 +145,21 @@ class LauncherCase(tcp.ServerTest):
         self.assertAlmostEqual(heard, pitch, delta=PITCH_TOLERANCE)
 
     def picture(self):
-        """the latest picture the car got, as rgb"""
+        """the latest live picture the car got, as rgb"""
         seen = len(self.headunit.frames)
-        self.headunit.run_until(lambda: len(self.headunit.frames) >= seen + WARMUP_FRAMES)
+        # drain past any frames queued while ffmpeg decoded the previous picture
+        self.headunit.run_until(
+            lambda: len(self.headunit.frames) >= seen + WARMUP_FRAMES
+            and self.headunit.arrivals[-1] - self.headunit.arrivals[-2] >= LIVE_GAP
+        )
+        # decode only from the latest keyframe so repeated polls stay O(1)
+        start = 0
+        for index in range(len(self.headunit.frames) - 1, -1, -1):
+            if any((nal[0] & 0x1F) == IDR for nal in self.headunit.frames[index][1].split(tcp.START_CODE)[1:] if nal):
+                start = index
+                break
         stream = self.dir / "launcher.h264"
-        stream.write_bytes(self.headunit.config[0] + b"".join(data for _, data in self.headunit.frames))
+        stream.write_bytes(self.headunit.config[0] + b"".join(data for _, data in self.headunit.frames[start:]))
         raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", stream, "-fps_mode", "passthrough",
                               "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
         return raw[-WIDTH * HEIGHT * 3:]
@@ -223,6 +236,25 @@ class LauncherTest(LauncherCase):
         self.assert_blue(TILE_SPOT, True, "home did not bring the tiles back")
         self.headunit.turn(fakehu.ROTARY, 1)
         self.assert_blue(TILE_SPOT, False, "the knob did not move to the other tile")
+
+    def test_dash_screen_displays_live_car_telemetry(self):
+        self.tap(DASH_TILE)
+        self.assert_blue(TILE_SPOT, False, "the dash screen did not open")
+        before = self.picture()
+        self.headunit.run_until(lambda: fakehu.SENSOR_SPEED in self.headunit.sensors_started)
+        self.headunit.sense(fakehu.SENSOR_SPEED, 29057)
+        self.headunit.sense(fakehu.SENSOR_RPM, 3600)
+        self.headunit.sense(fakehu.SENSOR_GEAR, 100)
+        self.headunit.sense(fakehu.SENSOR_FUEL, 72, 340, 0)
+        self.headunit.sense(fakehu.SENSOR_NIGHT, 1)
+        self.headunit.sense(fakehu.SENSOR_PARKING_BRAKE, 0)
+        self.headunit.sense(fakehu.SENSOR_LOCATION, None, 377749000, -1224194000, 5000, 1500, 12500, 90000000)
+        # RPM bar track sits in the lower-middle card; 3600/7000 fills past x=200 with launcher blue
+        rpm_spot = (200, 336)
+        self.assert_blue(rpm_spot, True, "dash RPM bar did not fill with accent blue on telemetry")
+        self.assertNotEqual(before, self.picture(), "dash screen did not change on live car telemetry")
+        self.tap(BACK_BTN)
+        self.assert_blue(TILE_SPOT, True, "back did not return from dash to the home tiles")
 
 
 class LauncherMapTest(LauncherCase):

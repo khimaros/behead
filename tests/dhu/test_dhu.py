@@ -271,5 +271,88 @@ class DhuCertificateTest(unittest.TestCase):
         self.assertIn("O=CarService", presented[1])
 
 
+@unittest.skipIf(missing(), missing())
+class DhuFlipperTest(unittest.TestCase):
+    """Flipper Zero's no_std AAP/TLS core against Google's real DHU 2.0"""
+
+    def test_flipper_core_authenticates_and_streams_splash_to_dhu(self):
+        import json
+        import test_flipper
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = pathlib.Path(tmp.name)
+        splash = work / "splash.h264"
+        subprocess.run(["python3", str(test_flipper.SPLASH_TOOL), "--out-dir", str(work)], check=True)
+        state_file = work / "telemetry.json"
+
+        sim = subprocess.Popen(
+            [
+                str(test_flipper.FLIPPER_SIM),
+                "--listen",
+                "127.0.0.1:0",
+                "--cert",
+                str(GOOGLE_PAIR[0]),
+                "--key",
+                str(GOOGLE_PAIR[1]),
+                "--splash",
+                str(splash),
+                "--state-out",
+                str(state_file),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        sim_log = Lines(sim.stderr)
+
+        def stop_sim():
+            sim.terminate()
+            try:
+                sim.wait(timeout=5)
+            finally:
+                sim.stderr.close()
+
+        self.addCleanup(stop_sim)
+        port = int(re.search(r":(\d+)$", sim_log.wait(r"^listening on ", timeout=EVENT_TIMEOUT)[0]).group(1))
+
+        headunit = Headunit(port, work)
+        self.addCleanup(headunit.stop)
+        headunit.log.wait(r"Verify returned: ok", timeout=SESSION_TIMEOUT)
+
+        # DHU decodes the Flipper splash H.264 stream and renders orange + dark pixels
+        rgb = headunit.screenshot(work / "flipper_dhu.png")
+        orange, dark = test_flipper.count_flipper_palette(rgb)
+        self.assertGreater(orange, 40_000, f"expected Flipper orange pixels on DHU, got {orange}")
+        self.assertGreater(dark, 40_000, f"expected dark background pixels on DHU, got {dark}")
+
+        # DHU telemetry, touch, button, and rotary events reach flipper/core
+        headunit.command("night")
+        headunit.command("speed")
+        headunit.command("tap 200 300")
+        headunit.command("keycode home")
+        headunit.command("dpad rotate right")
+        deadline = time.monotonic() + EVENT_TIMEOUT
+        snap = None
+        while time.monotonic() < deadline:
+            if state_file.is_file():
+                try:
+                    data = json.loads(state_file.read_text(encoding="utf-8"))
+                    if (
+                        data.get("authenticated")
+                        and data.get("night_mode")
+                        and data.get("touches", 0) >= 1
+                        and data.get("last_button") == KEYCODES["home"]
+                        and data.get("rotary_delta", 0) != 0
+                    ):
+                        snap = data
+                        break
+                except json.JSONDecodeError:
+                    pass
+            time.sleep(0.05)
+        self.assertIsNotNone(snap, f"DHU telemetry/touch not observed by flipper-sim; last state={state_file.read_text() if state_file.is_file() else 'missing'}")
+        self.assertEqual(snap["video_width"], WIDTH)
+        self.assertEqual(snap["video_height"], HEIGHT)
+
+
 if __name__ == "__main__":
     unittest.main()

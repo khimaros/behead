@@ -1,0 +1,8 @@
+[package]
+name = "behead-dash"
+description = "no_std car telemetry dashboard renderer and drawing surface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

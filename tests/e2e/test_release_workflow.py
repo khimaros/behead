@@ -4,6 +4,7 @@
 import os
 import re
 import subprocess
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -12,6 +13,8 @@ from pathlib import Path
 from test_session import ROOT, SERVER
 
 WORKFLOW = ROOT / ".github/workflows/release.yml"
+RELEASE_NOTES = ROOT / ".github/release-notes.md"
+MISE_TOML = ROOT / "mise.toml"
 BUMP_SCRIPT = ROOT / "tools/bump.py"
 SERVER_BUILD_RS = ROOT / "crates/server/build.rs"
 SHA_USES = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)")
@@ -175,10 +178,84 @@ class ReleaseWorkflowTest(unittest.TestCase):
             self.assertIn('name = "beta"\nversion = "0.10.0"\n', lock)
             self.assertIn('name = "uncached-ext"\nversion = "1.2.3"\n', lock)
 
+    def test_release_notes_template_and_publish_wiring(self):
+        self.assertTrue(RELEASE_NOTES.is_file(), f"missing {RELEASE_NOTES}")
+        notes = RELEASE_NOTES.read_text(encoding="utf-8")
+        self.assertTrue(notes.isascii(), "release notes must be ASCII only")
+        self.assertIn("## install", notes)
+        self.assertIn("reap install github.com/khimaros/behead", notes)
+        self.assertIn("SHA256SUMS", notes)
+        self.assertIn("## quick start", notes)
+
+        publish = self.text.split("\n  publish:\n", 1)[1]
+        self.assertIn("actions/checkout@", publish, "publish job must checkout repo to read release notes")
+        self.assertIn('--notes "$(cat .github/release-notes.md)"', publish)
+        self.assertIn("--generate-notes", publish)
+
+    def test_release_assets_reap_compatible(self):
+        # reap matches <bin>-<tag>-<target>.tar.gz with single executable <bin> inside
+        self.assertIn('name="behead-${GITHUB_REF_NAME}-${{ matrix.target }}"', self.text)
+        self.assertIn('tar -C dist -czf "dist/${name}.tar.gz" "${name}"', self.text)
+
+        manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        version = manifest["workspace"]["package"]["version"]
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / "dist"
+            result = subprocess.run(
+                ["make", "-C", str(ROOT), "release", f"RELEASE_DIST={dist}"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            archives = list(dist.glob(f"behead-v{version}-*.tar.gz"))
+            self.assertEqual(len(archives), 1, f"expected 1 tarball in {list(dist.iterdir())}")
+            archive = archives[0]
+            sums = dist / "SHA256SUMS"
+            self.assertTrue(sums.is_file(), "missing dist/SHA256SUMS")
+
+            verify = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=dist, capture_output=True, text=True)
+            self.assertEqual(verify.returncode, 0, verify.stderr)
+
+            stem = archive.name.removesuffix(".tar.gz")
+            with tarfile.open(archive, "r:gz") as tf:
+                names = set(tf.getnames())
+                bin_member = f"{stem}/behead"
+                self.assertIn(bin_member, names)
+                self.assertIn(f"{stem}/LICENSE", names)
+                self.assertIn(f"{stem}/README.md", names)
+                self.assertTrue(tf.getmember(bin_member).mode & 0o111, "behead binary must be executable")
+                for member in names:
+                    self.assertFalse(member.endswith("/.git") or "/.env" in member, f"unexpected {member}")
+
     def test_makefile_exposes_standard_core_targets(self):
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-        for target in ("build", "lint", "test", "test-e2e", "precommit", "bump", "clean", "clean-intermediates"):
+        for target in (
+            "build",
+            "lint",
+            "test",
+            "test-e2e",
+            "precommit",
+            "bump",
+            "release",
+            "clean",
+            "clean-intermediates",
+        ):
             self.assertRegex(makefile, rf"(?m)^{re.escape(target)}:", f"missing make target {target}")
+        self.assertRegex(makefile, r"(?m)^build:\n\tcargo build --release --locked$")
+        self.assertRegex(makefile, r"(?m)^test-e2e:.*\bbuild\b")
+        self.assertRegex(makefile, r"(?m)^release:.*\bbuild\b")
+        self.assertRegex(makefile, r"(?m)^precommit:.*\blint\b.*\btest\b.*\btest-e2e\b")
+
+    def test_mise_pins_exact_toolchains(self):
+        self.assertTrue(MISE_TOML.is_file(), f"missing {MISE_TOML}")
+        data = tomllib.loads(MISE_TOML.read_text(encoding="utf-8"))
+        tools = data.get("tools", {})
+        for name in ("rust", "python", "uv"):
+            self.assertIn(name, tools, f"mise.toml missing {name}")
+            ver = tools[name]
+            self.assertIsInstance(ver, str, f"mise.toml {name} must stay plain tool = 'version'")
+            self.assertRegex(ver, r"^[0-9]+\.[0-9]+\.[0-9]+$", f"unpinned {name} version: {ver}")
 
 
 if __name__ == "__main__":

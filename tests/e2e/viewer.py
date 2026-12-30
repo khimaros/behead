@@ -55,8 +55,16 @@ ROTARY = 65536
 KEYCODES = sorted({*KEYS.values(), ROTARY})
 HELP = ("mouse: finger. wheel, or page up and down: knob. arrows: tilt. enter: click, held for a second: the knob's next use. "
         "escape: back. home: home. the rest of the keyboard types. sound: after a click or a key")
-# degrees as the car's location sensor sends them
+# degrees as the car's location sensor sends them, plus car sensor ids/scales
 DEGREES_E7 = 10 ** 7
+DEGREES_E6 = 10 ** 6
+ALTITUDE_E2 = 100
+ACCURACY_E3 = 1000
+KMH_TO_MS_E3 = 1000.0 / 3.6
+SENSOR_LOCATION, SENSOR_COMPASS, SENSOR_SPEED, SENSOR_RPM = 1, 2, 3, 4
+SENSOR_FUEL, SENSOR_PARKING_BRAKE, SENSOR_GEAR, SENSOR_NIGHT = 6, 7, 8, 10
+GEAR_CODES = {"N": 0, "D": 100, "P": 101, "R": 102, **{str(n): n for n in range(1, 11)}}
+FUEL_LOW_PERCENT = 15
 # what media audio is until a headunit says: its rate and channels
 AUDIO_FORMAT = (48000, 2)
 SAMPLE_BYTES = 2
@@ -69,13 +77,33 @@ AUDIO_LEAD, AUDIO_LIMIT = 0.1, 1
 # keeps a browser from marking the picture as selected text when the mouse
 # drags across it, and from scrolling or zooming under a real finger
 UNSELECTABLE = "user-select:none;-webkit-user-select:none;touch-action:none"
+BAR_STYLE = (
+    "position:fixed;bottom:0;left:0;right:0;padding:6px 10px;background:#09090b;"
+    "border-top:1px solid #27272a;color:#a1a1aa;font:12px monospace;display:flex;flex-direction:column;gap:4px"
+)
+CTRL_STYLE = "background:#121215;color:#e4e4e7;border:1px solid #27272a;padding:2px 4px;font:12px monospace"
 PAGE = f"""<!doctype html><title>behead headunit</title>
 <body style="margin:0;background:#000;display:flex;justify-content:center;align-items:center;height:100vh;{UNSELECTABLE}">
 <p id="waiting" style="color:#888;font:16px sans-serif">waiting for video</p>
-<p style="position:fixed;bottom:0;margin:4px;color:#666;font:12px sans-serif">{HELP}
-<input id="place" placeholder="where the car is: 37.7749,-122.4194, then enter" size="40"
-  style="background:#111;color:#888;border:1px solid #333;font:12px sans-serif"></p>
-<img id="picture" draggable="false" style="max-width:100%;max-height:100%;display:none;{UNSELECTABLE}">
+<div style="{BAR_STYLE}">
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+    <label>spd <input id="speed" type="range" min="0" max="180" value="65" style="width:76px;vertical-align:middle"> <span id="speedv">65</span> km/h</label>
+    <label>rpm <input id="rpm" type="range" min="0" max="7000" step="50" value="2200" style="width:76px;vertical-align:middle"> <span id="rpmv">2200</span></label>
+    <label>gear <select id="gear" style="{CTRL_STYLE}"><option>P</option><option>R</option><option>N</option><option selected>D</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+    <label>fuel <input id="fuel" type="number" min="0" max="100" value="72" style="{CTRL_STYLE};width:44px">%</label>
+    <label><input id="night" type="checkbox"> night</label>
+    <label><input id="brake" type="checkbox"> brake</label>
+    <button id="sim" type="button" style="{CTRL_STYLE};cursor:pointer">simulate drive</button>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+    <label>gps <input id="place" value="37.7749,-122.4194" placeholder="37.7749,-122.4194" size="22" style="{CTRL_STYLE}"></label>
+    <label>alt <input id="alt" type="number" value="16" style="{CTRL_STYLE};width:52px">m</label>
+    <label>hdg <input id="hdg" type="number" min="0" max="359" value="285" style="{CTRL_STYLE};width:48px">deg</label>
+    <button id="send" type="button" style="{CTRL_STYLE};cursor:pointer">send</button>
+    <span style="color:#71717a">{HELP}</span>
+  </div>
+</div>
+<img id="picture" draggable="false" style="max-width:100%;max-height:calc(100vh - 64px);display:none;{UNSELECTABLE}">
 <script>
 // looked up by id: a bare `screen` would be the browser's own window.screen
 const picture = document.getElementById("picture"), waiting = document.getElementById("waiting");
@@ -84,32 +112,69 @@ const next = () => setTimeout(load, {RELOAD_MS});
 picture.onload = () => {{ waiting.style.display = "none"; picture.style.display = ""; next(); }};
 picture.onerror = next;
 load();
-// the mouse is a finger: pressed is down, dragging moves, released is up
-let down = false;
+// the mouse is a finger: pressed is down, dragging moves (throttled), released is up
+let down = false, lastMove = 0;
 const touch = (action, event) => {{
-  const x = Math.round(event.offsetX * picture.naturalWidth / picture.clientWidth);
-  const y = Math.round(event.offsetY * picture.naturalHeight / picture.clientHeight);
+  const x = Math.max(0, Math.min(picture.naturalWidth - 1, Math.round(event.offsetX * picture.naturalWidth / picture.clientWidth)));
+  const y = Math.max(0, Math.min(picture.naturalHeight - 1, Math.round(event.offsetY * picture.naturalHeight / picture.clientHeight)));
   fetch(`/touch?action=${{action}}&x=${{x}}&y=${{y}}`);
 }};
-picture.onpointerdown = (event) => {{ down = true; picture.setPointerCapture(event.pointerId); touch("down", event); }};
-picture.onpointermove = (event) => down && touch("move", event);
+picture.onpointerdown = (event) => {{ down = true; lastMove = Date.now(); picture.setPointerCapture(event.pointerId); touch("down", event); }};
+picture.onpointermove = (event) => {{ if (!down) return; const now = Date.now(); if (now - lastMove < 120) return; lastMove = now; touch("move", event); }};
 picture.onpointerup = (event) => {{ down = false; touch("up", event); }};
 // a drag is a finger moving, and neither marks the picture nor picks it up
 picture.onmousedown = picture.ondragstart = (event) => event.preventDefault();
 // the keyboard is the car's buttons, and a keyboard. a held key repeats
 // here, a held button does not: the phone repeats what is held down itself
 const keys = {json.dumps(KEYS)};
-// the one place on the page that is typed into itself: where the car is,
-// which a car's sensor says and this page has to be told
-const place = document.getElementById("place");
-place.onchange = () => {{
-  const [latitude, longitude] = place.value.split(",").map(Number);
-  if (isFinite(latitude) && isFinite(longitude)) fetch(`/location?latitude=${{latitude}}&longitude=${{longitude}}`);
-  place.blur();
+const byId = (id) => document.getElementById(id);
+const place = byId("place"), speed = byId("speed"), rpm = byId("rpm"), gear = byId("gear");
+const fuel = byId("fuel"), night = byId("night"), brake = byId("brake"), alt = byId("alt"), hdg = byId("hdg"), sim = byId("sim");
+const typing = (event) => event.target && event.target.matches && event.target.matches("input,select,button");
+const sendSensors = () => {{
+  byId("speedv").textContent = speed.value;
+  byId("rpmv").textContent = rpm.value;
+  const qs = new URLSearchParams({{
+    speed_kmh: speed.value, rpm: rpm.value, gear: gear.value,
+    night: night.checked ? "1" : "0", brake: brake.checked ? "1" : "0",
+    fuel: fuel.value, range: String(Math.round(+fuel.value * 5)),
+    heading: hdg.value, alt: alt.value, acc: "4",
+  }});
+  const [lat, lon] = place.value.split(",").map(Number);
+  if (isFinite(lat) && isFinite(lon)) {{ qs.set("lat", lat.toFixed(5)); qs.set("lon", lon.toFixed(5)); }}
+  fetch(`/sensor?${{qs}}`);
+}};
+for (const el of [speed, rpm, gear, fuel, night, brake, alt, hdg]) el.onchange = sendSensors;
+speed.oninput = () => byId("speedv").textContent = speed.value;
+rpm.oninput = () => byId("rpmv").textContent = rpm.value;
+byId("send").onclick = sendSensors;
+place.onchange = () => {{ sendSensors(); place.blur(); }};
+// drive simulator: loops around San Francisco updating speed, rpm, gear, heading and gps
+let simTimer = null, simAngle = 0;
+sim.onclick = () => {{
+  if (simTimer) {{
+    clearInterval(simTimer); simTimer = null; sim.textContent = "simulate drive"; return;
+  }}
+  gear.value = "D"; brake.checked = false; sim.textContent = "stop drive";
+  const tick = () => {{
+    simAngle += 0.08;
+    const kmh = Math.round(68 + 32 * Math.sin(simAngle * 0.7));
+    speed.value = String(kmh);
+    rpm.value = String(Math.round(1400 + kmh * 22));
+    const lat = 37.7749 + 0.012 * Math.sin(simAngle);
+    const lon = -122.4194 + 0.016 * Math.cos(simAngle);
+    const dlat = 0.012 * Math.cos(simAngle), dlon = -0.016 * Math.sin(simAngle);
+    hdg.value = String((Math.round(Math.atan2(dlon, dlat) * 180 / Math.PI) + 360) % 360);
+    alt.value = String(Math.round(18 + 14 * Math.sin(simAngle * 2)));
+    place.value = `${{lat.toFixed(5)}},${{lon.toFixed(5)}}`;
+    sendSensors();
+  }};
+  tick();
+  simTimer = setInterval(tick, 1000);
 }};
 const button = (event, pressed) => {{
   const code = keys[event.code];
-  if (code === undefined || event.repeat || event.target === place) return;
+  if (code === undefined || event.repeat || typing(event)) return;
   event.preventDefault();
   fetch(`/button?code=${{code}}&pressed=${{pressed}}`);
 }};
@@ -119,7 +184,7 @@ const turns = {json.dumps(TURNS)};
 const turn = (delta) => fetch(`/turn?delta=${{delta}}`);
 onkeydown = (event) => {{
   const delta = turns[event.code];
-  if (delta === undefined || event.target === place) return button(event, 1);
+  if (delta === undefined || typing(event)) return button(event, 1);
   event.preventDefault();
   turn(delta);
 }};
@@ -168,6 +233,41 @@ addEventListener("keydown", listen);
 READ_CHUNK = 65536
 
 
+def parse_sensors(query):
+    """translate /sensor query parameters into scaled AAP sensor control tuples."""
+    out = []
+    speed_e3 = None
+    if "speed_kmh" in query:
+        speed_e3 = round(float(query["speed_kmh"]) * KMH_TO_MS_E3)
+        out.append(("sensor", SENSOR_SPEED, speed_e3))
+    if "rpm" in query:
+        out.append(("sensor", SENSOR_RPM, int(float(query["rpm"]))))
+    if "gear" in query:
+        code = GEAR_CODES.get(query["gear"].upper())
+        if code is not None:
+            out.append(("sensor", SENSOR_GEAR, code))
+    if "night" in query:
+        out.append(("sensor", SENSOR_NIGHT, 1 if query["night"] in ("1", "true") else 0))
+    if "brake" in query:
+        out.append(("sensor", SENSOR_PARKING_BRAKE, 1 if query["brake"] in ("1", "true") else 0))
+    if "fuel" in query:
+        level = int(float(query["fuel"]))
+        rng = int(float(query.get("range", level * 5)))
+        low = int(query.get("low", 1 if level <= FUEL_LOW_PERCENT else 0))
+        out.append(("sensor", SENSOR_FUEL, level, rng, low))
+    hdg_e6 = None
+    if "heading" in query:
+        hdg_e6 = round((float(query["heading"]) % 360) * DEGREES_E6)
+        out.append(("sensor", SENSOR_COMPASS, hdg_e6, 0, 0))
+    if "lat" in query and "lon" in query:
+        lat_e7 = round(float(query["lat"]) * DEGREES_E7)
+        lon_e7 = round(float(query["lon"]) * DEGREES_E7)
+        acc_e3 = round(float(query["acc"]) * ACCURACY_E3) if "acc" in query else None
+        alt_e2 = round(float(query["alt"]) * ALTITUDE_E2) if "alt" in query else None
+        out.append(("sensor", SENSOR_LOCATION, None, lat_e7, lon_e7, acc_e3, alt_e2, speed_e3, hdg_e6))
+    return out
+
+
 def outward_address():
     """the address other machines reach this one on. connecting a udp socket
     picks the route without sending anything"""
@@ -188,8 +288,8 @@ class Viewer:
             # one thread each way and every picture written at once: a decoder
             # with a thread per core holds back a picture per thread, and
             # ffmpeg writes a pipe in blocks of several pictures
-            ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "4096",
-             "-threads", "1", "-f", "h264", "-i", "-", "-c:v", "mjpeg", "-threads", "1", "-q:v", "5",
+            ["ffmpeg", "-loglevel", "error", "-flags", "low_delay", "-probesize", "4096", "-analyzeduration", "0",
+             "-threads", "1", "-f", "h264", "-i", "-", "-c:v", "mjpeg", "-strict", "unofficial", "-threads", "1", "-q:v", "5",
              "-flush_packets", "1", "-f", "image2pipe", "-"],
             # it complains of a broken pipe when the tests exit before it
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -294,6 +394,9 @@ class Viewer:
                 elif url.path == "/location":
                     place = (round(float(query[name]) * DEGREES_E7) for name in ("latitude", "longitude"))
                     viewer.controls.put(("location", *place))
+                elif url.path == "/sensor":
+                    for item in parse_sensors(query):
+                        viewer.controls.put(item)
                 frame = url.path == "/frame.jpg"
                 body = viewer.latest if frame else PAGE if url.path == "/" else b""
                 self.send_response(200 if body else 204)

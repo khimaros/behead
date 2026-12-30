@@ -131,6 +131,24 @@ class ViewerControls(unittest.TestCase):
         self.assertNotIn("h", viewer.KEYS, "a letter that does not type")
         self.assertIn("keys[event.code]", viewer.PAGE.decode())
 
+    def test_car_telemetry_and_gps_controls_queue_sensor_readings(self):
+        self.ask(
+            "/sensor?speed_kmh=108&rpm=2500&gear=D&night=1&brake=0"
+            "&fuel=72&range=340&heading=285&lat=37.7749&lon=-122.4194&alt=16&acc=4"
+        )
+        got = [self.viewer.controls.get(timeout=fakehu.TIMEOUT) for _ in range(8)]
+        self.assertIn(("sensor", fakehu.SENSOR_SPEED, 30000), got)
+        self.assertIn(("sensor", fakehu.SENSOR_RPM, 2500), got)
+        self.assertIn(("sensor", fakehu.SENSOR_GEAR, 100), got)
+        self.assertIn(("sensor", fakehu.SENSOR_NIGHT, 1), got)
+        self.assertIn(("sensor", fakehu.SENSOR_PARKING_BRAKE, 0), got)
+        self.assertIn(("sensor", fakehu.SENSOR_FUEL, 72, 340, 0), got)
+        self.assertIn(("sensor", fakehu.SENSOR_COMPASS, 285000000, 0, 0), got)
+        self.assertIn(("sensor", fakehu.SENSOR_LOCATION, None, 377749000, -1224194000, 4000, 1600, 30000, 285000000), got)
+        page = viewer.PAGE.decode()
+        for elem in ('id="speed"', 'id="rpm"', 'id="gear"', 'id="night"', 'id="brake"', 'id="fuel"', 'id="sim"'):
+            self.assertIn(elem, page)
+
 
 if __name__ == "__main__":
     unittest.main()

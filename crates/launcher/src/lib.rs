@@ -17,12 +17,12 @@ pub use map::{maps_in, Map, Source as MapSource};
 pub use player::{Now, Player, Source};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-const BACKGROUND: [u8; 3] = [24, 28, 36];
-const PANEL: [u8; 3] = [40, 46, 58];
-const BUTTON: [u8; 3] = [62, 70, 88];
-const FOCUS: [u8; 3] = [70, 130, 220];
-const TEXT: [u8; 3] = [230, 230, 230];
-const PLAYING: [u8; 3] = [120, 220, 140];
+const BACKGROUND: [u8; 3] = [9, 9, 11];
+const PANEL: [u8; 3] = [18, 18, 21];
+const BUTTON: [u8; 3] = [35, 35, 41];
+const FOCUS: [u8; 3] = [59, 130, 246];
+const TEXT: [u8; 3] = [236, 236, 238];
+const PLAYING: [u8; 3] = [74, 222, 128];
 /// a screen is this many units tall, whatever its pixels: a unit is 3 of
 /// them at 480 lines and 4 at 720. the sizes below are in units
 const UNITS: u32 = 160;
@@ -47,7 +47,8 @@ const SLIDE_STEPS_PER_SECOND: u64 = 2;
 const SLIDE_REST: u64 = 4;
 const TITLE: &str = "BEHEAD";
 const MUSIC: &str = "MUSIC";
-const TILES: [(&str, Screen); 3] = [(MUSIC, Screen::Music), ("MAP", Screen::Map), ("INPUTS", Screen::Demo)];
+const TILES: [(&str, Screen); 4] =
+    [(MUSIC, Screen::Music), ("MAP", Screen::Map), ("INPUTS", Screen::Demo), ("DASH", Screen::Dash)];
 /// the home screen has room for this many tiles across and down
 const TILE_GRID: (u32, u32) = (3, 2);
 /// the car on the map: a dot this many units across, with a rim
@@ -75,6 +76,7 @@ enum Screen {
     Music,
     Map,
     Demo,
+    Dash,
 }
 
 /// a part of the picture, in pixels
@@ -125,6 +127,7 @@ pub struct App {
     /// the tile of the home screen the knob is on
     tile: usize,
     demo: behead_demo::State,
+    dash: behead_dash::DashData,
     /// the folder listed, as a path from the card's root
     folder: String,
     /// the line of its listing the knob is on, and the first one shown
@@ -204,6 +207,7 @@ impl App {
             screen: Screen::Home,
             tile: 0,
             demo,
+            dash: behead_dash::DashData::default(),
             folder: String::new(),
             cursor: 0,
             top: 0,
@@ -242,8 +246,9 @@ impl App {
         let moving = ((self.screen == Screen::Demo).then_some(frame), self.slides(slide_step(fps, frame)));
         let map = (self.centre, self.zoom, self.car, self.maps.len(), self.finger.is_some());
         let mapped = (self.screen == Screen::Map).then_some(map);
+        let dashed = (self.screen == Screen::Dash).then_some(self.dash);
         let mut hasher = DefaultHasher::new();
-        (self.size, self.screen, self.tile, listed, now, moving, mapped).hash(&mut hasher);
+        (self.size, self.screen, self.tile, listed, now, moving, mapped, dashed).hash(&mut hasher);
         hasher.finish()
     }
 
@@ -329,6 +334,10 @@ impl App {
             // in the corner the demo writes nothing in
             Screen::Demo => {
                 let area = Area { x: self.size.0.saturating_sub(wide), y: 0, width: wide, height: bar };
+                vec![Button { area, label: "BACK", action: Action::Leave }]
+            }
+            Screen::Dash => {
+                let area = Area { x: 0, y: 0, width: wide, height: bar };
                 vec![Button { area, label: "BACK", action: Action::Leave }]
             }
         }
@@ -450,7 +459,7 @@ impl App {
             }
             // a wheel rolled up, as a map on a desk has it, is closer
             Screen::Map => self.act(Action::Zoom(-by)),
-            Screen::Demo => {}
+            Screen::Demo | Screen::Dash => {}
         }
     }
 
@@ -470,7 +479,7 @@ impl App {
                 Screen::Home => self.act(Action::Open(TILES[self.tile].1)),
                 Screen::Music => self.choose(self.cursor),
                 Screen::Map => self.act(Action::Follow),
-                Screen::Demo => {}
+                Screen::Demo | Screen::Dash => {}
             },
             _ => {}
         }
@@ -489,6 +498,7 @@ impl App {
 
     /// act on one line of server input. unknown lines are ignored
     pub fn apply(&mut self, line: &str) {
+        self.dash.apply_line(line);
         if self.screen == Screen::Demo {
             behead_demo::apply(&mut self.demo, line);
         }
@@ -613,6 +623,7 @@ impl App {
             Screen::Music => self.render_music(surface, slide_step(fps, frame)),
             Screen::Map => self.render_map(surface),
             Screen::Demo => behead_demo::render(surface, &self.demo, fps, frame),
+            Screen::Dash => behead_dash::render(surface, &self.dash, false),
         }
         let home = self.screen == Screen::Home;
         for (index, button) in self.buttons().iter().enumerate() {
@@ -681,7 +692,8 @@ mod tests {
     fn a_touch_opens_a_tile_a_folder_and_a_track() {
         let (mut app, player, _) = launcher("touch");
         assert_eq!(pixel(&app, 40, 240), FOCUS, "the knob starts on the music tile");
-        assert_eq!(pixel(&app, 40, 400), BACKGROUND, "the tiles are in two rows of three, the second still empty");
+        assert_eq!(pixel(&app, 40, 400), BUTTON, "the fourth tile (dash) sits at row 2 col 1");
+        assert_eq!(pixel(&app, 400, 400), BACKGROUND, "row 2 col 2 is still empty");
         tap(&mut app, MUSIC_TILE);
         assert_eq!(app.screen, Screen::Music);
         tap(&mut app, FIRST_LINE);
@@ -845,7 +857,7 @@ mod tests {
         for (width, height) in [MIN_SIZE, (1280, 720), (1920, 1080)] {
             let (mut app, _, _) = launcher(&format!("size-{height}"));
             app.resize(width, height);
-            for screen in [Screen::Home, Screen::Music, Screen::Demo] {
+            for screen in [Screen::Home, Screen::Music, Screen::Demo, Screen::Dash] {
                 app.screen = screen;
                 app.render(&mut Canvas::new(width, height), 30, 0);
                 let inside = |area: &Area| area.x + area.width <= width && area.y + area.height <= height;

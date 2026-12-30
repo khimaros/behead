@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+behead-dash = { path = "../dash" }
 behead-demo = { path = "../demo" }
 claxon = "0.4"
 # without its simd crate: the esp32-p4 has none to use

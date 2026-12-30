@@ -711,7 +711,7 @@ survives: kodi's library, and android's data, which waydroid keeps in
 `~/.local/share/waydroid`. the unit starts after `overlay-firstboot`, which
 makes the bind on the first boot.
 
-the unit also sets `BEHEAD_MEDIA=/home/behead/media`, on the same partition.
+the unit also sets `BEHEAD_MEDIA` to `~behead/media`, on the same partition.
 `kodi.sh` creates `videos` and `music` under it and, where kodi has no
 `sources.xml` yet, writes one naming the two. the path comes from the unit
 and not the script, so off the pi nothing is created outside the session's

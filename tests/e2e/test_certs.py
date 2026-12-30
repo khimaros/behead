@@ -47,3 +47,37 @@ class RpiCerts(unittest.TestCase):
         self.assertEqual((self.certs / names[1]).stat().st_mode & 0o777, 0o600)
         key.unlink()
         self.assertEqual(self.collect(), names[2:], "a pair gone from the cache leaves the image too")
+
+
+class FetchApkUrlTest(unittest.TestCase):
+    def test_url_flag_prints_only_verified_base_apk_url(self):
+        import importlib.util
+        import io
+        from unittest import mock
+
+        tool = pathlib.Path(__file__).resolve().parents[2] / "tools/fetch-apk.py"
+        spec = importlib.util.spec_from_file_location("fetch_apk", tool)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fake_meta = {
+            "packages": {
+                mod.ANDROID_AUTO: {
+                    "variants": {
+                        "100": {"versionCode": 100, "apks": ["base.apk"], "apkHashes": ["aa"]},
+                        "200": {"versionCode": 200, "apks": ["base.apk", "split.apk"], "apkHashes": ["bb", "cc"]},
+                    }
+                }
+            }
+        }
+        buf = io.StringIO()
+        with (
+            mock.patch.object(mod, "verified_metadata", return_value=fake_meta),
+            mock.patch.object(mod, "download", side_effect=AssertionError("must not download with --url")),
+            mock.patch("sys.argv", ["fetch-apk.py", "--url"]),
+            mock.patch("sys.stdout", buf),
+        ):
+            mod.main()
+        self.assertEqual(
+            buf.getvalue(),
+            f"{mod.REPO}/packages/{mod.ANDROID_AUTO}/200/base.apk\n",
+        )

@@ -12,6 +12,10 @@ RPI_BINS := behead behead-demo behead-launcher
 RPI_BIN := $(RPI_BIN_DIR)/behead
 DEB_VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml)
 DEB_ARM64 := target/behead_$(DEB_VERSION)_arm64.deb
+RELEASE_VERSION ?= $(DEB_VERSION)
+RELEASE_TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
+RELEASE_DIST ?= dist
+RELEASE_NAME = behead-v$(RELEASE_VERSION)-$(RELEASE_TARGET)
 RPI_DIR := rpi
 RPI_CERTS := $(RPI_DIR)/overlay/etc/behead/certs
 RPI_CERT_DAYS := 3650
@@ -115,13 +119,28 @@ ESP32_ELF := $(ESP32_TARGET)/riscv32imafc-esp-espidf/release/behead-esp32
 ESP32_MAPS ?=
 ESP32_BUILT_IN_MAPS := $(ESP32_DIR)/maps
 
-# `make clean-build`: cargo's own target (cargo clean), the firmware's, both
-# chips', and what image-rpi and build-esp32 copy out of them
-CLEAN_BUILD := $(ESP32_DIR)/target $(ESP32_BUILT_IN_MAPS) $(RPI_BINS:%=$(RPI_DIR)/overlay/usr/local/bin/%)
+FLIPPER_DIR := flipper
+FLIPPER_CORE := $(FLIPPER_DIR)/core
+FLIPPER_TARGET := thumbv7em-none-eabihf
+FLIPPER_ASSETS := $(FLIPPER_DIR)/assets
+FLIPPER_OBJ := $(FLIPPER_DIR)/behead_flipper.o
+FLIPPER_ICON := $(FLIPPER_DIR)/behead_10px.png
+FLIPPER_CERT := $(FLIPPER_ASSETS)/phone
+FLIPPER_CACHED := $(CERT_CACHE)/carservice
+# target flipper firmware sdk: unleashed, momentum, or official
+FLIPPER_FW ?= unleashed
+FLIPPER_CHANNEL ?= release
+FLIPPER_INDEX ?= $(if $(filter unleashed,$(FLIPPER_FW)),https://up.unleashedflip.com/directory.json,$(if $(filter momentum,$(FLIPPER_FW)),https://up.momentum-fw.dev/firmware/directory.json,https://update.flipperzero.one/firmware/directory.json))
+UFBT ?= uv run --no-project --with ufbt ufbt
+
+# `make clean-build`: cargo's own target (cargo clean), dist/, the firmware's,
+# both chips', flipper build outputs, and what image-rpi and build-esp32 copy out of them
+CLEAN_BUILD := $(RELEASE_DIST) $(ESP32_DIR)/target $(ESP32_BUILT_IN_MAPS) $(RPI_BINS:%=$(RPI_DIR)/overlay/usr/local/bin/%) \
+	$(FLIPPER_CORE)/target $(FLIPPER_DIR)/dist $(FLIPPER_ASSETS) $(FLIPPER_OBJ) $(FLIPPER_ICON)
 # `make clean-intermediates`: these cargo targets less the files at the top of
 # each release/ dir, the pi binaries and firmware that image-rpi and flash-esp32
 # read. the next build compiles every crate again
-CLEAN_INTERMEDIATES := target $(ESP32_DIR)/target
+CLEAN_INTERMEDIATES := target $(ESP32_DIR)/target $(FLIPPER_CORE)/target
 # `make clean-deps`: esp-idf and its compilers, about 5 GB the next firmware
 # build fetches again, and the debs raspi-provision's bake fetched with apt
 CLEAN_DEPS := $(ESP32_DIR)/.embuild $(RPI_DIR)/images/.apt-cache
@@ -134,12 +153,12 @@ CLEAN_DATA := $(RPI_FLATPAK) $(RPI_MAPS) $(RPI_COMAPS) $(RPI_WAYDROID) $(RPI_CAC
 # images on the pi and on boards, and a car that accepted one is shown another after a rebuild. nor rpi/images/*.img.gz,
 # which are flashable
 
-.PHONY: build build-rpi deb-arm64 build-esp32 lint test test-e2e test-e2e-rpi vm test-vm demo-vm dhu test-dhu demo-dhu certs-rpi sessions-rpi image-rpi \
-	flash-rpi release-rpi ota-rpi deploy-rpi certs-esp32 flash-esp32 monitor-esp32 test-device headunit precommit bump \
+.PHONY: build build-rpi deb-arm64 build-esp32 build-flipper build-flipper-sim certs-flipper flash-flipper push-certs-flipper reboot-flipper lint test test-e2e test-e2e-rpi vm test-vm demo-vm dhu test-dhu demo-dhu certs-rpi sessions-rpi image-rpi \
+	flash-rpi release-rpi ota-rpi deploy-rpi certs-esp32 flash-esp32 monitor-esp32 test-device headunit headunit-dhu precommit bump release media \
 	clean clean-build clean-intermediates clean-deps clean-data
 
 build:
-	cargo build
+	cargo build --release --locked
 
 # the one phone certificate the esp32-p4 firmware is built with: PHONE_CERT
 # and PHONE_KEY, else the pair in CERT_CACHE, else a self-signed one, which
@@ -171,10 +190,88 @@ flash-esp32: build-esp32
 monitor-esp32:
 	cd $(ESP32_DIR) && espflash monitor --elf $(ESP32_ELF)
 
+# phone certificate bundled into the flipper .fap: PHONE_CERT/PHONE_KEY if set,
+# else the cached Google pair when not expired, else a valid 10-year self-signed
+# RSA-2048 pair (accepted by OpenAuto, Sprinter, Micra, and make headunit)
+certs-flipper:
+	mkdir -p $(FLIPPER_ASSETS)
+	@if [ -n "$(PHONE_CERT)" ] && [ -n "$(PHONE_KEY)" ]; then \
+		install -m 644 "$(PHONE_CERT)" $(FLIPPER_CERT).crt; install -m 600 "$(PHONE_KEY)" $(FLIPPER_CERT).key; \
+	elif [ -f "$(FLIPPER_CACHED).crt" ] && [ -f "$(FLIPPER_CACHED).key" ] && \
+		openssl x509 -in "$(FLIPPER_CACHED).crt" -noout -checkend 0 >/dev/null 2>&1; then \
+		install -m 644 "$(FLIPPER_CACHED).crt" $(FLIPPER_CERT).crt; install -m 600 "$(FLIPPER_CACHED).key" $(FLIPPER_CERT).key; \
+	else \
+		if [ -f "$(FLIPPER_CACHED).crt" ]; then echo "warning: $(FLIPPER_CACHED).crt has expired; bundling valid self-signed RSA-2048 fallback" >&2; fi; \
+		if [ ! -f $(FLIPPER_CERT).key ] || ! openssl x509 -in $(FLIPPER_CERT).crt -noout -checkend 0 >/dev/null 2>&1; then \
+			openssl req -x509 -newkey rsa:2048 -nodes -days $(RPI_CERT_DAYS) \
+				-subj /O=behead-flipper -keyout $(FLIPPER_CERT).key -out $(FLIPPER_CERT).crt; \
+		fi; \
+	fi
+	openssl x509 -in $(FLIPPER_CERT).crt -noout -subject -issuer -enddate
+
+# host tcp simulator for flipper/core used by e2e tests
+build-flipper-sim:
+	cargo build --release --locked --manifest-path $(FLIPPER_CORE)/Cargo.toml --features host-sim --bin flipper-sim
+
+# build flipper/dist/behead.fap using the no_std aap core + ufbt
+FLIPPER_TOOLCHAIN_BIN := $(HOME)/.ufbt/toolchain/current/bin
+build-flipper: certs-flipper
+	python3 tools/make-flipper-splash.py --out-dir $(FLIPPER_ASSETS) --icon $(FLIPPER_ICON)
+	rustup target add $(FLIPPER_TARGET)
+	RUSTFLAGS="-C target-cpu=cortex-m4 -C force-unwind-tables=no --remap-path-prefix $(CURDIR)=/b --remap-path-prefix $(HOME)=/h" \
+		cargo build --release --locked --manifest-path $(FLIPPER_CORE)/Cargo.toml --target $(FLIPPER_TARGET) --lib
+	python3 tools/link-flipper-core.py --toolchain-bin $(FLIPPER_TOOLCHAIN_BIN) \
+		--archive $(FLIPPER_CORE)/target/$(FLIPPER_TARGET)/release/libbehead_flipper.a --out $(FLIPPER_OBJ)
+	cd $(FLIPPER_DIR) && $(UFBT) update --index-url=$(FLIPPER_INDEX) --channel=$(FLIPPER_CHANNEL) && $(UFBT)
+
+# deploy and launch behead.fap on a usb-connected flipper zero
+flash-flipper: build-flipper
+	-uv run --no-project --with $(PYUSB) python tools/release-usb.py --wait 8
+	@for i in 1 2 3 4 5 6 7 8 9 10; do lsusb -d 0483:5740 >/dev/null 2>&1 && break; sleep 1; done; sleep 1
+	cd $(FLIPPER_DIR) && $(UFBT) launch
+
+# copy valid cached certificate pairs from CERT_CACHE plus a valid self-signed RSA-2048 fallback onto Flipper SD
+FLIPPER_STORAGE := uv run --no-project --with colorlog --with pyserial python $(HOME)/.ufbt/current/scripts/storage.py
+push-certs-flipper: certs-flipper
+	-uv run --no-project --with $(PYUSB) python tools/release-usb.py --wait 8
+	@for i in 1 2 3 4 5 6 7 8 9 10; do lsusb -d 0483:5740 >/dev/null 2>&1 && break; sleep 1; done; sleep 1
+	$(FLIPPER_STORAGE) -p auto mkdir /ext/apps_data/behead || true
+	$(FLIPPER_STORAGE) -p auto mkdir /ext/apps_data/behead/certs || true
+	@for key in $(CERT_CACHE)/*.key; do cert=$${key%.key}.crt; test -f "$$key" && test -f "$$cert" || continue; \
+		name=$$(basename "$$key" .key); \
+		if openssl x509 -in "$$cert" -noout -checkend 0 >/dev/null 2>&1; then \
+			$(FLIPPER_STORAGE) -p auto send "$$cert" "/ext/apps_data/behead/certs/50-$$name.crt"; \
+			$(FLIPPER_STORAGE) -p auto send "$$key" "/ext/apps_data/behead/certs/50-$$name.key"; \
+		else \
+			echo "warning: skipping expired $$cert (removing stale copy from Flipper SD if present)" >&2; \
+			$(FLIPPER_STORAGE) -p auto remove "/ext/apps_data/behead/certs/$$name.crt" || true; \
+			$(FLIPPER_STORAGE) -p auto remove "/ext/apps_data/behead/certs/$$name.key" || true; \
+			$(FLIPPER_STORAGE) -p auto remove "/ext/apps_data/behead/certs/50-$$name.crt" || true; \
+			$(FLIPPER_STORAGE) -p auto remove "/ext/apps_data/behead/certs/50-$$name.key" || true; \
+		fi; \
+	done
+	@if [ -f "$(RPI_SELF_SIGNED).crt" ] && [ -f "$(RPI_SELF_SIGNED).key" ] && \
+		openssl x509 -in "$(RPI_SELF_SIGNED).crt" -noout -checkend 0 >/dev/null 2>&1; then \
+		$(FLIPPER_STORAGE) -p auto send "$(RPI_SELF_SIGNED).crt" "/ext/apps_data/behead/certs/90-self-signed.crt"; \
+		$(FLIPPER_STORAGE) -p auto send "$(RPI_SELF_SIGNED).key" "/ext/apps_data/behead/certs/90-self-signed.key"; \
+	else \
+		$(FLIPPER_STORAGE) -p auto send "$(FLIPPER_CERT).crt" "/ext/apps_data/behead/certs/90-self-signed.crt"; \
+		$(FLIPPER_STORAGE) -p auto send "$(FLIPPER_CERT).key" "/ext/apps_data/behead/certs/90-self-signed.key"; \
+	fi
+
+# hands-free reboot of a usb-connected flipper zero (works from behead AOA via USB-ISR or from CDC)
+reboot-flipper:
+	@if lsusb -d 12d1:107e >/dev/null 2>&1 || lsusb -d 18d1:2d00 >/dev/null 2>&1; then \
+		uv run --no-project --with $(PYUSB) python tools/release-usb.py --reboot --wait 8; \
+	elif [ -e /dev/ttyACM0 ]; then \
+		printf 'power reboot\r\n' > /dev/ttyACM0; \
+	fi
+	@for i in 1 2 3 4 5 6 7 8 9 10; do lsusb -d 0483:5740 >/dev/null 2>&1 && break; sleep 1; done
+
 build-rpi:
 	rustup target add $(RPI_TARGET)
 	CC_aarch64_unknown_linux_musl=clang CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-		cargo build --release --target $(RPI_TARGET) $(RPI_BINS:%=-p %)
+		cargo build --release --locked --target $(RPI_TARGET) $(RPI_BINS:%=-p %)
 
 # rootless deterministic arm64 debian package with the static musl binaries,
 # session scripts, and default systemd/functionfs helpers
@@ -182,7 +279,8 @@ deb-arm64: build-rpi
 	tools/build-deb.sh --bin-dir $(RPI_BIN_DIR) --out $(DEB_ARM64) --version $(DEB_VERSION) --arch arm64
 
 test:
-	cargo test
+	cargo test --locked
+	cargo test --locked --manifest-path $(FLIPPER_CORE)/Cargo.toml
 
 # HEADED=1 (or a port) shows what the scripted headunit receives, live in a
 # browser, at a url the tests print. TESTS picks modules, classes or tests to
@@ -199,7 +297,7 @@ OPEN_WAIT := 300
 open_when_up = $(if $(OPEN),(timeout $(OPEN_WAIT) sh -c 'until curl -s -o /dev/null "$$0"; do sleep 1; done' \
 	"$(1)" && $(2)) > /dev/null 2>&1 &)
 
-test-e2e: build
+test-e2e: build build-flipper-sim
 	$(if $(HEADED),$(call open_when_up,$(LOCAL_VIEWER),xdg-open $(LOCAL_VIEWER)))
 	cd $(E2E_DIR) && BEHEAD_HEADED=$(HEADED) python3 -m unittest -v $(TESTS)
 
@@ -237,7 +335,7 @@ dhu_env = BEHEAD_DHU_DIR=$(DHU_DIR) BEHEAD_DHU_LIBS=$(DHU_LIBS) CERT_CACHE=$(CER
 dhu:
 	tools/fetch-dhu.sh $(DHU_DIR) $(DHU_LIBS)
 
-test-dhu: build
+test-dhu: build build-flipper-sim
 	cd $(DHU_DIR_TESTS) && $(dhu_env) python3 -m unittest -v $(TESTS)
 
 # the demo with the DHU's window as the car's screen. its console takes
@@ -366,12 +464,33 @@ headunit:
 	cd $(DEVICE_TEST_DIR) && BEHEAD_DEVICE_TCP=$(DEVICE_TCP) \
 		$(if $(DEVICE_TCP),python3,uv run --no-project --with $(PYUSB) python) headunit.py
 
+# Google's real DHU window against whatever device is on the usb cable (Flipper Zero,
+# RPi4, ESP32-P4) or at DEVICE_TCP=host:port. console accepts `night`, `speed`, `fuel`, `quit`
+headunit-dhu:
+	cd $(DEVICE_TEST_DIR) && $(dhu_env) BEHEAD_DEVICE_TCP=$(DEVICE_TCP) \
+		$(if $(DEVICE_TCP),python3,uv run --no-project --with $(PYUSB) python) headunit_dhu.py
+
 lint:
 	cargo fmt --check
-	cargo clippy --all-targets -- -D warnings
+	cargo clippy --locked --all-targets -- -D warnings
+	cargo fmt --check --manifest-path $(FLIPPER_CORE)/Cargo.toml
+	cargo clippy --locked --manifest-path $(FLIPPER_CORE)/Cargo.toml --all-targets --all-features -- -D warnings
 
-precommit:
-	$(MAKE) lint test test-e2e
+precommit: lint test test-e2e
+
+# forge-portable local release tarball and checksums in dist/ (reap-compatible)
+release: build
+	rm -rf $(RELEASE_DIST)/$(RELEASE_NAME)
+	mkdir -p $(RELEASE_DIST)/$(RELEASE_NAME)
+	install -m 755 target/release/behead $(RELEASE_DIST)/$(RELEASE_NAME)/behead
+	for f in LICENSE README.md; do [ ! -f $$f ] || cp $$f $(RELEASE_DIST)/$(RELEASE_NAME)/; done
+	tar -C $(RELEASE_DIST) -czf $(RELEASE_DIST)/$(RELEASE_NAME).tar.gz $(RELEASE_NAME)
+	rm -rf $(RELEASE_DIST)/$(RELEASE_NAME)
+	cd $(RELEASE_DIST) && LC_ALL=C sha256sum behead-* > SHA256SUMS
+
+# deterministic 1280x800 OLED dark hero capture into docs/media/hero.png
+media: build
+	python3 tools/capture-media.py
 
 # file-only version bump (no git mutations). defaults to LEVEL=minor (patch -> 0);
 # override with LEVEL=patch|minor|major or VERSION=X.Y.Z
@@ -389,6 +508,7 @@ clean-intermediates:
 		find $$t -regextype posix-extended ! -type d ! -name CACHEDIR.TAG \
 			\( -name '*.d' -o -name '.*' -o ! -regex "$$t/([^/]+/)?release/[^/]+" \) -delete && \
 		find $$t -mindepth 1 -type d -empty -delete; } || exit 1; done
+	find tests tools -type d -name __pycache__ -writable -exec rm -rf {} +
 
 clean-deps:
 	rm -rf $(CLEAN_DEPS)

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/aap", "crates/link", "crates/server", "crates/demo", "crates/launcher"]
-# the firmware has a target and a toolchain of its own (see esp32/README.md)
-exclude = ["esp32"]
+members = ["crates/aap", "crates/dash", "crates/link", "crates/server", "crates/demo", "crates/launcher"]
+# the firmware targets have toolchains of their own (see esp32/README.md, flipper/README.md)
+exclude = ["esp32", "flipper/core"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-only"
 

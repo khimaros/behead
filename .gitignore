@@ -1,2 +1,9 @@
 /target
+/dist
 __pycache__/
+/flipper/dist
+/flipper/assets
+/flipper/core/target
+/flipper/behead_flipper.o
+/flipper/behead_10px.png
+/flipper/.vscode

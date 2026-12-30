@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const PAGE: &str = include_str!("web.html");
-const LOGO: &str = include_str!("../../../docs/logo.svg");
+const LOGO: &str = include_str!("../../../docs/media/icon.svg");
 const MAX_CONNECTIONS: usize = 64;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 256 * 1024;

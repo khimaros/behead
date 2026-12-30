@@ -19,13 +19,13 @@ import unittest
 import fakehu
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SERVER = pathlib.Path(os.environ.get("BEHEAD_BIN", ROOT / "target/debug/behead"))
+SERVER = pathlib.Path(os.environ.get("BEHEAD_BIN", ROOT / "target/release/behead"))
 FRAME_COUNT = 30
 KEYFRAME_INTERVAL = 10
 SPS, PPS = 7, 8
 START_CODE = b"\x00\x00\x00\x01"
 VERSION_TAG, EXTENSIONS_TAG = 0xA0, 0xA3
-DEMO = pathlib.Path(os.environ.get("BEHEAD_DEMO_BIN", ROOT / "target/debug/behead-demo"))
+DEMO = pathlib.Path(os.environ.get("BEHEAD_DEMO_BIN", ROOT / "target/release/behead-demo"))
 DEMO_WIDTH, DEMO_HEIGHT = 800, 480
 DEMO_CMD = (f"{DEMO} --width {{width}} --height {{height}} --fps {{fps}} | ffmpeg -loglevel error -f rawvideo "
             "-pix_fmt rgb24 -s {width}x{height} -r {fps} -i - -pix_fmt yuv420p -c:v libx264 -preset ultrafast "

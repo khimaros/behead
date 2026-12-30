@@ -5,9 +5,9 @@
 set -euo pipefail
 
 REPO=/incant
-SERVER=$REPO/target/debug/behead
+SERVER=$REPO/target/release/behead
 # the default video command runs behead-demo from the path
-export PATH=$REPO/target/debug:$PATH
+export PATH=$REPO/target/release:$PATH
 CONTAINER=behead-openauto
 WORK=$(mktemp -d)
 # `make demo-vm` has checked that SESSION names a session

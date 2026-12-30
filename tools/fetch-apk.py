@@ -3,9 +3,10 @@
 the repository metadata against grapheneos's signing key, and every apk
 against the sha-256 that the signed metadata lists for it.
 
-    tools/fetch-apk.py [PACKAGE] [--out DIR]
+    tools/fetch-apk.py [PACKAGE] [--out DIR] [--url]
 
-defaults to android auto. needs only python and the openssl command."""
+defaults to android auto. needs only python and the openssl command. with
+--url, prints the verified base apk url to stdout without downloading."""
 
 import argparse
 import base64
@@ -85,9 +86,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("package", nargs="?", default=ANDROID_AUTO)
     parser.add_argument("--out", type=pathlib.Path, default=DEFAULT_OUT)
+    parser.add_argument("--url", action="store_true", help="print the verified base apk url and exit")
     args = parser.parse_args()
     package = verified_metadata()["packages"][args.package]
     version, variant = max(package["variants"].items(), key=lambda item: item[1]["versionCode"])
+    base_url = f"{REPO}/packages/{args.package}/{version}/{variant['apks'][0]}"
+    if args.url:
+        print(base_url)
+        return
     out = args.out / args.package / version
     out.mkdir(parents=True, exist_ok=True)
     for apk, expected in zip(variant["apks"], variant["apkHashes"]):

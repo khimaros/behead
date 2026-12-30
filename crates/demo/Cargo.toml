@@ -6,4 +6,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+behead-dash = { path = "../dash" }
 libc = "0.2"

@@ -41,7 +41,7 @@ NOTE_SHARE = 0.15
 # how long a move of focus takes to reach the car's picture
 SETTLE = 1
 # the demo's background and its marker for the first finger
-DEMO_BACKGROUND, DEMO_MARKER = (24, 28, 36), (255, 64, 64)
+DEMO_BACKGROUND, DEMO_MARKER = (9, 9, 11), (255, 64, 64)
 TOUCH = (600, 300)
 COLOUR_TOLERANCE = 24
 # how long the application's tone lasts, more than the car needs to hear it
